@@ -39,7 +39,7 @@ public partial class MainWindow
         dialog.ShowModal();
     }
 
-    private void OpenClientContactModal(ClientRecord? client)
+    private async void OpenClientContactModal(ClientRecord? client)
     {
         if (client is null) { ShowSelectionRequired("client profile"); return; }
         var channels = ContactChannels(client.Email, client.Phone, string.Empty);
@@ -50,7 +50,7 @@ public partial class MainWindow
         }
 
         var dialog = new RecordDialog(this, "Prepare client contact",
-            "Choose a channel and review the message. Email opens a draft; phone and SMS copy a ready-to-use handoff because provider delivery is not connected yet.",
+            "Choose a channel and review the message. Email sends automatically when Gmail SMTP is configured; phone and SMS copy a ready-to-use handoff.",
             [
                 new("client", "Client and patient", FieldKind.ReadOnly, $"{client.ClientName} - {client.PetName}", SpanColumns: true),
                 new("channel", "Contact channel", FieldKind.Choice, channels[0], channels),
@@ -64,15 +64,15 @@ public partial class MainWindow
         var channel = dialog.Text("channel");
         if (channel == "Email")
         {
-            ReviewAndOpenDraft(new ClientEmailDraft(client.Email.Trim(), dialog.Text("subject"), dialog.Text("message")), "Review client email", $"Client follow-up - {client.ClientName}");
+            if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(client.Email.Trim(), dialog.Text("subject"), dialog.Text("message")), "Review client email", $"Client follow-up - {client.ClientName}"))
+                return;
         }
         else if (!TryCopyContactHandoff(channel, client.Phone, dialog.Text("message"))) return;
 
         _store.AddActivity("message", "Client contact prepared", $"{client.ClientName} - {channel}");
         _store.Save();
-        ShowWorkflowNotice("Contact prepared", channel == "Email"
-            ? "The email draft was handed to the default email application for final review and sending."
-            : $"The {channel.ToLowerInvariant()} contact details and message were copied. Provider delivery remains pending, so complete the contact in the appropriate application.");
+        if (channel != "Email")
+            ShowWorkflowNotice("Contact prepared", $"The {channel.ToLowerInvariant()} contact details and message were copied. Provider delivery remains pending, so complete the contact in the appropriate application.");
     }
 
     private void OpenManagerInquiryModal(InquiryRecord inquiry)
@@ -118,7 +118,7 @@ public partial class MainWindow
         return null;
     }
 
-    private void OpenInquiryContactModal(InquiryRecord? inquiry)
+    private async void OpenInquiryContactModal(InquiryRecord? inquiry)
     {
         if (inquiry is null) { ShowSelectionRequired("inquiry"); return; }
         if (!inquiry.CommunicationConsent)
@@ -138,7 +138,7 @@ public partial class MainWindow
         }
         var preferred = channels.Contains(inquiry.PreferredChannel) ? inquiry.PreferredChannel : channels[0];
         var dialog = new RecordDialog(this, "Contact inquiry client",
-            "Prepare the promised response and record its outcome. SMS and Messenger copy a handoff while provider integration remains pending.",
+            "Prepare the promised response and record its outcome. Email sends automatically when Gmail SMTP is configured; SMS and Messenger copy a handoff.",
             [
                 new("client", "Client", FieldKind.ReadOnly, inquiry.ClientName),
                 new("subject", "Inquiry", FieldKind.ReadOnly, inquiry.Subject),
@@ -153,7 +153,10 @@ public partial class MainWindow
 
         var channel = dialog.Text("channel");
         if (channel == "Email")
-            ReviewAndOpenDraft(new ClientEmailDraft(email.Trim(), $"PawCare follow-up: {inquiry.Subject}", dialog.Text("message")), "Review inquiry email", $"Inquiry follow-up - {inquiry.ClientName}");
+        {
+            if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(email.Trim(), $"PawCare follow-up: {inquiry.Subject}", dialog.Text("message")), "Review inquiry email", $"Inquiry follow-up - {inquiry.ClientName}"))
+                return;
+        }
         else if (!TryCopyContactHandoff(channel, channel == "Messenger" ? messenger : phone, dialog.Text("message"))) return;
 
         inquiry.LastContactChannel = channel;
@@ -165,7 +168,7 @@ public partial class MainWindow
         PersistAndRefresh("inquiries", "message", "Inquiry contact recorded", $"{inquiry.ClientName} - {channel} - {inquiry.LastContactOutcome}");
     }
 
-    private void OpenFeedbackContactModal(FeedbackRecord? feedback)
+    private async void OpenFeedbackContactModal(FeedbackRecord? feedback)
     {
         if (feedback is null) { ShowSelectionRequired("client case"); return; }
         if (!feedback.ConsentToFollowUp)
@@ -190,7 +193,7 @@ public partial class MainWindow
             ? $"Hello {feedback.ClientName}, this is {_session.Name}, the manager at PawCare. I am following up personally regarding your {feedback.Category.ToLowerInvariant()} concern for {feedback.PetName}. We are reviewing the case and would like to discuss the next steps with you."
             : $"Hello {feedback.ClientName}, this is {_session.Name} from PawCare. Thank you for sharing feedback about {feedback.PetName}. We would like to follow up and make sure your concern is addressed.";
         var dialog = new RecordDialog(this, "Contact client about case",
-            "Use the recorded consent and case context to prepare a clear response, then document the result and next commitment.",
+            "Use the recorded consent and case context to send an automated email or prepare a call/SMS guide, then document the result.",
             [
                 new("case", "Case", FieldKind.ReadOnly, $"{feedback.CaseType} - {feedback.Category} - {feedback.Priority}"),
                 new("client", "Client and patient", FieldKind.ReadOnly, $"{feedback.ClientName} - {feedback.PetName}"),
@@ -206,7 +209,10 @@ public partial class MainWindow
 
         var channel = dialog.Text("channel");
         if (channel == "Email")
-            ReviewAndOpenDraft(new ClientEmailDraft(email.Trim(), $"PawCare case follow-up: {feedback.PetName}", dialog.Text("message")), "Review case follow-up email", $"{feedback.CaseType} follow-up - {feedback.ClientName}");
+        {
+            if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(email.Trim(), $"PawCare case follow-up: {feedback.PetName}", dialog.Text("message")), "Review case follow-up email", $"{feedback.CaseType} follow-up - {feedback.ClientName}"))
+                return;
+        }
         else if (!TryCopyContactHandoff(channel, channel == "Messenger" ? messenger : phone, dialog.Text("message"))) return;
 
         feedback.LastContactChannel = channel;

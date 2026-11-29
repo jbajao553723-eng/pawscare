@@ -83,12 +83,20 @@ public sealed class ClinicDataStore
         }
         Data.Feedback = new ObservableCollection<FeedbackRecord>(cases);
 
+        var normalizedLegacyPromotions = false;
+        foreach (var promotion in Data.Promotions)
+        {
+            if (PromotionWorkflowService.NormalizeLegacyRecord(promotion))
+                normalizedLegacyPromotions = true;
+        }
+
         if (_loadedRevision != 0 || Data.Clients.Count != 0)
         {
-            if (normalizedLegacyComplaints) Save();
+            if (normalizedLegacyComplaints || (normalizedLegacyPromotions && _actorRole is null or UserRole.Admin))
+                Save();
             return;
         }
-        Data = TryLoadLegacyData() ?? (BranchId == TenantId + "-main" && (TenantId is "tenant-a" or "tenant-b" or "tenant-c") ? Seed() : new ClinicData());
+        Data = TryLoadLegacyData() ?? (BranchId == TenantId + "-main" && (TenantId is "tenant-a" or "tenant-b" or "tenant-c") ? Seed(TenantId) : new ClinicData());
         Save();
     }
 
@@ -130,7 +138,7 @@ public sealed class ClinicDataStore
     {
         if (_actorRole is not null and not UserRole.Admin)
             throw new UnauthorizedAccessException("Only the branch administrator can reset demo records.");
-        Data = Seed();
+        Data = Seed(TenantId);
         Save();
     }
 
@@ -211,6 +219,22 @@ public sealed class ClinicDataStore
         return LoadCollection<AppointmentRecord>(connection, "Appointments", isDeleted: true).ToArray();
     }
 
+    public IReadOnlyList<PromotionRecord> GetArchivedPromotions()
+    {
+        using var connection = Open();
+        InitializeSchema(connection);
+        var archived = LoadCollection<PromotionRecord>(connection, "Promotions", isDeleted: true).ToArray();
+        foreach (var promotion in archived) PromotionWorkflowService.NormalizeLegacyRecord(promotion);
+        return archived;
+    }
+
+    public IReadOnlyList<ReminderRecord> GetArchivedReminders()
+    {
+        using var connection = Open();
+        InitializeSchema(connection);
+        return LoadCollection<ReminderRecord>(connection, "Reminders", isDeleted: true).ToArray();
+    }
+
     public void AddActivity(string icon, string title, string detail)
     {
         Data.Activities.Insert(0, new ActivityRecord { Id = Guid.NewGuid().ToString("N"), Icon = icon, Title = title, Detail = detail, Time = "Just now" });
@@ -275,15 +299,23 @@ public sealed class ClinicDataStore
             {
                 var before = JsonSerializer.Deserialize<PromotionRecord>(stored.Payload, _jsonOptions);
                 var after = JsonSerializer.Deserialize<PromotionRecord>(payload, _jsonOptions);
-                if (before?.Approval != after?.Approval && after is not null)
-                    AddBusinessAudit(connection, transaction, after.Approval switch
-                    {
-                        "Approved" => "Approve promotion",
-                        "Rejected" => "Reject promotion",
-                        "Needs review" => "Submit promotion",
-                        _ => "Revise promotion"
-                    }, id,
-                        $"{after.Name} · {after.Approval} · {after.RejectionReason}");
+                if (after is not null)
+                {
+                    if (before?.Approval != after.Approval)
+                        AddBusinessAudit(connection, transaction, after.Approval switch
+                        {
+                            "Approved" => "Approve promotion",
+                            "Rejected" => "Reject promotion",
+                            "Needs review" => "Submit promotion",
+                            _ => "Revise promotion"
+                        }, id,
+                            string.IsNullOrWhiteSpace(after.RejectionReason)
+                                ? $"{after.Name} · {after.Approval}"
+                                : $"{after.Name} · {after.Approval} · {after.RejectionReason}");
+                    else if (before?.Status != after.Status && after.Status is "Active" or "Completed")
+                        AddBusinessAudit(connection, transaction, after.Status == "Active" ? "Start promotion" : "Complete promotion", id,
+                            $"{after.Name} · {after.Status} · {after.Performance}");
+                }
             }
             changed = true;
         }
@@ -294,6 +326,11 @@ public sealed class ClinicDataStore
             var version = pair.Value.Version + 1;
             UpsertEntity(connection, transaction, table, pair.Key, pair.Value.Payload, version, true);
             AddOutboxAndAudit(connection, transaction, table, pair.Key, "Delete", version, "{}");
+            if (table == "Promotions")
+            {
+                var archived = JsonSerializer.Deserialize<PromotionRecord>(pair.Value.Payload, _jsonOptions);
+                AddBusinessAudit(connection, transaction, "Archive promotion", pair.Key, archived?.Name ?? pair.Key);
+            }
             changed = true;
         }
         return changed;
@@ -328,12 +365,20 @@ public sealed class ClinicDataStore
             _ => false
         };
         if (!permitted) throw new UnauthorizedAccessException($"Your role cannot change {table.ToLowerInvariant()}.");
-        if (table != "Promotions" || payload is null) return;
-        var current = JsonSerializer.Deserialize<PromotionRecord>(payload, _jsonOptions)!;
+        if (table != "Promotions") return;
         var old = previous is null ? null : JsonSerializer.Deserialize<PromotionRecord>(previous, _jsonOptions);
-        var materialChanged = old is not null &&
-            (current.Name != old.Name || current.Code != old.Code || current.OfferValue != old.OfferValue || current.Goal != old.Goal ||
-             current.Audience != old.Audience || current.Channel != old.Channel || current.StartDate != old.StartDate || current.EndDate != old.EndDate);
+        if (payload is null)
+        {
+            if (old is not null && !PromotionWorkflowService.CanArchive(old, _actorRole.Value))
+            {
+                if (old.Status == "Active")
+                    throw new InvalidOperationException("Complete an active campaign before archiving it.");
+                throw new UnauthorizedAccessException("Only a branch administrator can archive an approved or completed campaign.");
+            }
+            return;
+        }
+        var current = JsonSerializer.Deserialize<PromotionRecord>(payload, _jsonOptions)!;
+        var materialChanged = old is not null && PromotionWorkflowService.HasMaterialChanges(old, current);
         if (materialChanged && old?.Approval != "Draft" && current.Approval == old?.Approval)
             throw new InvalidOperationException("Revising campaign terms must return the campaign to draft for a new review.");
         var resetForRevision = old is not null && materialChanged && current.Approval == "Draft" && current.Status == "Draft" &&
@@ -527,9 +572,15 @@ public sealed class ClinicDataStore
         catch { return null; }
     }
 
-    private static ClinicData Seed()
+    private static ClinicData Seed(string tenantId = "tenant-a")
     {
         var today = DateTime.Today;
+        var (receptionist, manager, primaryVet, admin) = tenantId switch
+        {
+            "tenant-b" => ("Sam Reyes", "Jamie Tan", "Dr. Noah Lim", "Morgan Yu"),
+            "tenant-c" => ("Riley Cruz", "Drew Santos", "Dr. Zoe Ramos", "Taylor Cruz"),
+            _ => ("Alex Morgan", "Jordan Lee", "Dr. Mia Garcia", "Casey Rivera")
+        };
         return new ClinicData
         {
             Clients =
@@ -542,42 +593,98 @@ public sealed class ClinicDataStore
             ],
             Appointments =
             [
-                new() { Id = "AP-2088", Date = today, Time = "09:00", ClientId = "CL-1048", ClientName = "Sofia Reyes", PetName = "Milo", Service = "Annual wellness exam", Veterinarian = "Dr. Mia Garcia", Status = "Confirmed", Notes = "First visit after grooming allergy." },
+                new() { Id = "AP-2088", Date = today, Time = "09:00", ClientId = "CL-1048", ClientName = "Sofia Reyes", PetName = "Milo", Service = "Annual wellness exam", Veterinarian = primaryVet, Status = "Confirmed", Notes = "First visit after grooming allergy." },
                 new() { Id = "AP-2089", Date = today, Time = "10:30", ClientId = "CL-1047", ClientName = "Gabriel Cruz", PetName = "Luna", Service = "Core vaccination", Veterinarian = "Dr. Luis Mendoza", Status = "Checked in" },
-                new() { Id = "AP-2090", Date = today, Time = "13:00", ClientId = "CL-1046", ClientName = "Amelia Santos", PetName = "Coco", Service = "Dermatology follow-up", Veterinarian = "Dr. Mia Garcia", Status = "Pending", Notes = "Review response to prescribed shampoo." },
+                new() { Id = "AP-2090", Date = today, Time = "13:00", ClientId = "CL-1046", ClientName = "Amelia Santos", PetName = "Coco", Service = "Dermatology follow-up", Veterinarian = primaryVet, Status = "Pending", Notes = "Review response to prescribed shampoo." },
                 new() { Id = "AP-2091", Date = today, Time = "15:30", ClientId = "CL-1045", ClientName = "Daniel Lim", PetName = "Pepper", Service = "Nail trim & wellness", Veterinarian = "Dr. Ava Villanueva", Status = "Confirmed" },
-                new() { Id = "AP-2092", Date = today.AddDays(1), Time = "09:30", ClientId = "CL-1044", ClientName = "Isabella Tan", PetName = "Atlas", Service = "Senior care assessment", Veterinarian = "Dr. Luis Mendoza", Status = "Scheduled" }
+                new() { Id = "AP-2092", Date = today.AddDays(1), Time = "09:30", ClientId = "CL-1044", ClientName = "Isabella Tan", PetName = "Atlas", Service = "Senior care assessment", Veterinarian = primaryVet, Status = "Scheduled" }
             ],
             Inquiries =
             [
-                new() { Id = "INQ-3021", Created = today.AddDays(-1), ClientName = "Sofia Reyes", Contact = "0917 554 2890", PetName = "Milo", Channel = "Phone", Category = "Post-visit care", Subject = "Mild redness after grooming", Details = "Asked whether mild skin redness needs an earlier follow-up.", Priority = "Medium", Status = "Follow-up", PreferredChannel = "SMS", CommunicationConsent = true, Owner = "Alex Morgan", FollowUpDate = today },
-                new() { Id = "INQ-3020", Created = today.AddDays(-1), ClientName = "New lead — Rafael Ong", Contact = "rafael.ong@email.com", PetName = "Unnamed puppy", Channel = "Website", Category = "New client", Subject = "First puppy wellness package", Details = "Comparing vaccination and wellness package inclusions.", Priority = "Low", Status = "New", PreferredChannel = "Email", CommunicationConsent = true, Owner = "Alex Morgan", FollowUpDate = today.AddDays(1) },
-                new() { Id = "INQ-3019", Created = today.AddDays(-2), ClientName = "Gabriel Cruz", Contact = "0918 331 9042", PetName = "Luna", Channel = "Messenger", Category = "Appointment", Subject = "Request to move vaccination schedule", Details = "Client needs an afternoon slot this week.", Priority = "Medium", Status = "Resolved", PreferredChannel = "Messenger", CommunicationConsent = true, Owner = "Alex Morgan" },
-                new() { Id = "INQ-3018", Created = today.AddDays(-3), ClientName = "Amelia Santos", Contact = "0920 842 1175", PetName = "Coco", Channel = "Walk-in", Category = "Billing", Subject = "Clarify dermatology package price", Details = "Requested detailed cost breakdown before next visit.", Priority = "High", Status = "Open", PreferredChannel = "Phone", CommunicationConsent = false, Owner = "Alex Morgan", FollowUpDate = today }
+                new() { Id = "INQ-3021", Created = today.AddDays(-1), ClientName = "Sofia Reyes", Contact = "0917 554 2890", PetName = "Milo", Channel = "Phone", Category = "Post-visit care", Subject = "Mild redness after grooming", Details = "Asked whether mild skin redness needs an earlier follow-up.", Priority = "Medium", Status = "Follow-up", PreferredChannel = "SMS", CommunicationConsent = true, Owner = receptionist, FollowUpDate = today },
+                new() { Id = "INQ-3020", Created = today.AddDays(-1), ClientName = "New lead — Rafael Ong", Contact = "rafael.ong@email.com", PetName = "Unnamed puppy", Channel = "Website", Category = "New client", Subject = "First puppy wellness package", Details = "Comparing vaccination and wellness package inclusions.", Priority = "Low", Status = "New", PreferredChannel = "Email", CommunicationConsent = true, Owner = receptionist, FollowUpDate = today.AddDays(1) },
+                new() { Id = "INQ-3019", Created = today.AddDays(-2), ClientName = "Gabriel Cruz", Contact = "0918 331 9042", PetName = "Luna", Channel = "Messenger", Category = "Appointment", Subject = "Request to move vaccination schedule", Details = "Client needs an afternoon slot this week.", Priority = "Medium", Status = "Resolved", PreferredChannel = "Messenger", CommunicationConsent = true, Owner = receptionist },
+                new() { Id = "INQ-3018", Created = today.AddDays(-3), ClientName = "Amelia Santos", Contact = "0920 842 1175", PetName = "Coco", Channel = "Walk-in", Category = "Billing", Subject = "Clarify dermatology package price", Details = "Requested detailed cost breakdown before next visit.", Priority = "High", Status = "Open", PreferredChannel = "Phone", CommunicationConsent = false, Owner = receptionist, FollowUpDate = today }
             ],
             Reminders =
             [
-                new() { Id = "REM-810", ClientName = "Sofia Reyes", PetName = "Milo", Type = "Post-visit check-in", Channel = "SMS", DueDate = today, Status = "Pending", Message = "Hi Sofia, how is Milo feeling after the visit?" },
-                new() { Id = "REM-811", ClientName = "Gabriel Cruz", PetName = "Luna", Type = "Vaccination reminder", Channel = "Email", DueDate = today.AddDays(2), Status = "Scheduled", Message = "Luna’s vaccination appointment is coming up." },
-                new() { Id = "REM-812", ClientName = "Isabella Tan", PetName = "Atlas", Type = "Appointment reminder", Channel = "SMS", DueDate = today.AddDays(1), Status = "Scheduled", Message = "A friendly reminder for Atlas’s senior care assessment." }
+                new() { Id = "REM-810", ClientId = "CL-1048", ClientName = "Sofia Reyes", PetName = "Milo", Type = "Post-visit check-in", Channel = "SMS", DueDate = today, Status = "Pending", Message = "Hi Sofia, how is Milo feeling after the visit?" },
+                new() { Id = "REM-811", ClientId = "CL-1047", ClientName = "Gabriel Cruz", PetName = "Luna", Type = "Vaccination reminder", Channel = "Email", DueDate = today.AddDays(2), Status = "Scheduled", Message = "Luna’s vaccination appointment is coming up." },
+                new() { Id = "REM-812", ClientId = "CL-1044", ClientName = "Isabella Tan", PetName = "Atlas", Type = "Appointment reminder", Channel = "SMS", DueDate = today.AddDays(1), Status = "Scheduled", Message = "A friendly reminder for Atlas’s senior care assessment." }
             ],
             Promotions =
             [
-                new() { Id = "PRO-110", Name = "Golden Years Wellness", Code = "SENIOR20", OfferValue = "20% off", Audience = "Senior pets (7+ years)", Channel = "SMS + Email", StartDate = today.AddDays(-5), EndDate = today.AddDays(25), Status = "Active", Approval = "Approved", Goal = "Increase senior wellness assessments and early screening uptake.", Reach = 184, Claims = 27, Conversion = 15, CreatedBy = "Alex Morgan" },
-                new() { Id = "PRO-109", Name = "New Puppy Welcome", Code = "HELLOPUP", OfferValue = "₱500 off", Audience = "New puppy leads", Channel = "Email", StartDate = today.AddDays(3), EndDate = today.AddDays(35), Status = "Scheduled", Approval = "Approved", Goal = "Convert first-time puppy inquiries into wellness appointments.", Reach = 76, Claims = 12, Conversion = 16, CreatedBy = "Alex Morgan" },
-                new() { Id = "PRO-108", Name = "Dental Care Month", Code = "SMILE15", OfferValue = "15% off", Audience = "Pets due for dental care", Channel = "SMS", StartDate = today.AddDays(10), EndDate = today.AddDays(40), Status = "Draft", Approval = "Needs review", Goal = "Re-engage clients with overdue dental assessments.", CreatedBy = "Alex Morgan" }
+                new()
+                {
+                    Id = "PRO-110", Name = "Golden Years Wellness", Code = "SENIOR20", OfferValue = "20% off",
+                    Audience = "Senior pets (7+ years)", Channel = "SMS + Email",
+                    StartDate = today.AddDays(-5), EndDate = today.AddDays(25),
+                    Status = "Active", Approval = "Approved",
+                    SubmittedBy = receptionist, SubmittedUtc = today.AddDays(-7).ToUniversalTime(),
+                    ApprovedBy = admin, ApprovedUtc = today.AddDays(-6).ToUniversalTime(),
+                    LaunchedUtc = today.AddDays(-5).ToUniversalTime(),
+                    Goal = "Increase senior wellness assessments and early screening uptake.",
+                    Reach = 184, Claims = 27, Conversion = 15, CreatedBy = receptionist
+                },
+                new()
+                {
+                    Id = "PRO-109", Name = "New Puppy Welcome", Code = "HELLOPUP", OfferValue = "₱500 off",
+                    Audience = "New puppy leads", Channel = "Email",
+                    StartDate = today.AddDays(3), EndDate = today.AddDays(35),
+                    Status = "Scheduled", Approval = "Approved",
+                    SubmittedBy = receptionist, SubmittedUtc = today.AddDays(-2).ToUniversalTime(),
+                    ApprovedBy = admin, ApprovedUtc = today.AddDays(-1).ToUniversalTime(),
+                    Goal = "Convert first-time puppy inquiries into wellness appointments.",
+                    Reach = 0, Claims = 0, Conversion = 0, CreatedBy = receptionist
+                },
+                new()
+                {
+                    Id = "PRO-108", Name = "Dental Care Month", Code = "SMILE15", OfferValue = "15% off",
+                    Audience = "Pets due for dental care", Channel = "SMS",
+                    StartDate = today.AddDays(10), EndDate = today.AddDays(40),
+                    Status = "Draft", Approval = "Needs review",
+                    SubmittedBy = receptionist, SubmittedUtc = today.AddHours(-4).ToUniversalTime(),
+                    Goal = "Re-engage clients with overdue dental assessments.",
+                    CreatedBy = receptionist
+                },
+                new()
+                {
+                    Id = "PRO-107", Name = "Preventive Care Kickoff", Code = "CARE15", OfferValue = "15% off",
+                    Audience = "All consented clients", Channel = "Email",
+                    StartDate = today.AddDays(-40), EndDate = today.AddDays(-10),
+                    Status = "Completed", Approval = "Approved",
+                    SubmittedBy = receptionist, SubmittedUtc = today.AddDays(-43).ToUniversalTime(),
+                    ApprovedBy = admin, ApprovedUtc = today.AddDays(-42).ToUniversalTime(),
+                    LaunchedUtc = today.AddDays(-40).ToUniversalTime(),
+                    CompletedUtc = today.AddDays(-10).ToUniversalTime(),
+                    Goal = "Encourage annual preventive checkups among consented clinic clients.",
+                    Reach = 76, Claims = 12, Conversion = 16, CreatedBy = receptionist
+                },
+                new()
+                {
+                    Id = "PRO-106", Name = "Lapsed Client Recall", Code = "BACK10", OfferValue = "10% off",
+                    Audience = "Inactive clients (6+ months)", Channel = "SMS",
+                    StartDate = today.AddDays(-55), EndDate = today.AddDays(-20),
+                    Status = "Completed", Approval = "Approved",
+                    SubmittedBy = receptionist, SubmittedUtc = today.AddDays(-58).ToUniversalTime(),
+                    ApprovedBy = admin, ApprovedUtc = today.AddDays(-57).ToUniversalTime(),
+                    LaunchedUtc = today.AddDays(-55).ToUniversalTime(),
+                    CompletedUtc = today.AddDays(-20).ToUniversalTime(),
+                    Goal = "Re-activate clients without a visit in the past six months through SMS outreach.",
+                    Reach = 92, Claims = 8, Conversion = 9, CreatedBy = receptionist
+                }
             ],
             Feedback =
             [
-                new() { Id = "FB-512", Date = today.AddDays(-1), ClientName = "Sofia Reyes", Contact = "0917 554 2890", PetName = "Milo", CaseType = "Compliment", Channel = "SMS", Rating = 5, Category = "Service", Priority = "Low", Comment = "The receptionist explained every next step clearly.", Status = "Reviewed", Escalation = "None", ConsentToFollowUp = true, Owner = "Alex Morgan" },
-                new() { Id = "FB-511", Date = today.AddDays(-2), ClientName = "Amelia Santos", Contact = "0920 842 1175", PetName = "Coco", CaseType = "Complaint", Channel = "Phone", Rating = 3, Category = "Wait time", Priority = "Medium", Comment = "Coco was seen later than our appointment time.", Status = "Open", Escalation = "Manager review", ConsentToFollowUp = true, Owner = "Alex Morgan", FollowUpDate = today },
-                new() { Id = "FB-510", Date = today.AddDays(-4), ClientName = "Daniel Lim", Contact = "0916 279 6681", PetName = "Pepper", CaseType = "Feedback", Channel = "Email", Rating = 5, Category = "Veterinarian", Priority = "Low", Comment = "Very gentle handling and helpful care advice.", Status = "Reviewed", Escalation = "None", ConsentToFollowUp = true, Owner = "Alex Morgan" },
-                new() { Id = "FB-509", Date = today.AddDays(-6), ClientName = "Isabella Tan", Contact = "0919 650 4872", PetName = "Atlas", CaseType = "Complaint", Channel = "Walk-in", Rating = 2, Category = "Billing", Priority = "Urgent", Comment = "The final invoice was not the amount I expected.", Status = "Escalated", Escalation = "Urgent", ConsentToFollowUp = true, Owner = "Jordan Lee", FollowUpDate = today, ResolutionNotes = "Manager to review invoice breakdown with the client." }
+                new() { Id = "FB-512", Date = today.AddDays(-1), ClientName = "Sofia Reyes", Contact = "0917 554 2890", PetName = "Milo", CaseType = "Compliment", Channel = "SMS", Rating = 5, Category = "Service", Priority = "Low", Comment = "The receptionist explained every next step clearly.", Status = "Reviewed", Escalation = "None", ConsentToFollowUp = true, Owner = receptionist },
+                new() { Id = "FB-511", Date = today.AddDays(-2), ClientName = "Amelia Santos", Contact = "0920 842 1175", PetName = "Coco", CaseType = "Complaint", Channel = "Phone", Rating = 3, Category = "Wait time", Priority = "Medium", Comment = "Coco was seen later than our appointment time.", Status = "Open", Escalation = "Manager review", ConsentToFollowUp = true, Owner = receptionist, FollowUpDate = today },
+                new() { Id = "FB-510", Date = today.AddDays(-4), ClientName = "Daniel Lim", Contact = "0916 279 6681", PetName = "Pepper", CaseType = "Feedback", Channel = "Email", Rating = 5, Category = "Veterinarian", Priority = "Low", Comment = "Very gentle handling and helpful care advice.", Status = "Reviewed", Escalation = "None", ConsentToFollowUp = true, Owner = receptionist },
+                new() { Id = "FB-509", Date = today.AddDays(-6), ClientName = "Isabella Tan", Contact = "0919 650 4872", PetName = "Atlas", CaseType = "Complaint", Channel = "Walk-in", Rating = 2, Category = "Billing", Priority = "Urgent", Comment = "The final invoice was not the amount I expected.", Status = "Escalated", Escalation = "Urgent", ConsentToFollowUp = true, Owner = manager, FollowUpDate = today, ResolutionNotes = "Manager to review invoice breakdown with the client." }
             ],
             Consultations =
             [
-                new() { Id = "CON-100", AppointmentId = "AP-2088", Date = today, ClientName = "Sofia Reyes", PetName = "Milo", Veterinarian = "Dr. Mia Garcia", Assessment = "Mild contact dermatitis", TreatmentPlan = "Continue hypoallergenic shampoo and monitor for seven days.", MedicalNotes = "Skin redness reduced since last contact.", Status = "In progress" },
-                new() { Id = "CON-101", AppointmentId = "AP-2089", Date = today, ClientName = "Gabriel Cruz", PetName = "Luna", Veterinarian = "Dr. Luis Mendoza", Assessment = "Fit for vaccination", TreatmentPlan = "Routine observation after vaccination.", Vaccinations = "FVRCP booster", MedicalNotes = "No adverse reaction observed.", Status = "Completed" }
+                new() { Id = "CON-100", AppointmentId = "AP-2088", Date = today, ClientName = "Sofia Reyes", PetName = "Milo", Veterinarian = primaryVet, ChiefComplaint = "Post-grooming skin redness", Assessment = "Mild contact dermatitis", TreatmentPlan = "Continue hypoallergenic shampoo and monitor for seven days.", Prescriptions = "Hypoallergenic soothing wash 2x weekly", FollowUpPlan = "Recheck skin response in 7 days.", ClientInstructions = "Avoid scented grooming sprays and return early if scratching worsens.", MedicalNotes = "Skin redness reduced since last contact.", Status = "In progress" },
+                new() { Id = "CON-101", AppointmentId = "AP-2089", Date = today, ClientName = "Gabriel Cruz", PetName = "Luna", Veterinarian = primaryVet, ChiefComplaint = "Annual booster vaccination", Assessment = "Fit for vaccination", TreatmentPlan = "Routine observation after vaccination.", Vaccinations = "FVRCP booster", FollowUpPlan = "Annual booster due in 12 months.", ClientInstructions = "Monitor injection site and appetite for 24 hours.", MedicalNotes = "No adverse reaction observed.", Status = "Completed" }
             ],
             Inventory =
             [
@@ -588,7 +695,7 @@ public sealed class ClinicDataStore
             Activities =
             [
                 new() { Id = "ACT-100", Icon = "✉", Title = "Inquiry logged for Milo", Detail = "Post-visit care · Phone", Time = "18 min ago" },
-                new() { Id = "ACT-101", Icon = "▣", Title = "Luna checked in", Detail = "Core vaccination · Dr. Mendoza", Time = "34 min ago" },
+                new() { Id = "ACT-101", Icon = "▣", Title = "Luna checked in", Detail = "Core vaccination · Clinical intake", Time = "34 min ago" },
                 new() { Id = "ACT-102", Icon = "◇", Title = "Promotion claim recorded", Detail = "Golden Years Wellness", Time = "1 hr ago" },
                 new() { Id = "ACT-103", Icon = "●", Title = "Client profile updated", Detail = "Sofia Reyes · Contact consent", Time = "2 hrs ago" }
             ]

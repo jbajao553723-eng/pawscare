@@ -25,7 +25,7 @@ public partial class MainWindow
             ("Open inquiries", Data.Inquiries.Count(x => x.Status is not "Resolved" and not "Closed").ToString()),
             ("Open complaints and feedback", Data.Feedback.Count(x => x.Status is "Open" or "Escalated").ToString()),
             ("Average satisfaction", $"{average:0.0}/5"),
-            ("Active promotions", Data.Promotions.Count(x => x.Status == "Active" && x.Approval == "Approved").ToString())
+            ("Active promotions", Data.Promotions.Count(x => PromotionWorkflowService.CanDeliver(x, DateTime.Today)).ToString())
         ];
     }
 
@@ -63,6 +63,10 @@ public partial class MainWindow
         foreach (var chart in charts)
         {
             lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Business question")},,,,{Csv("")},,{Csv(chart.BusinessQuestion)}");
+            lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Decision rationale")},,,,{Csv("")},,{Csv(chart.DecisionRationale)}");
+            lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Decision owner")},,,,{Csv("")},,{Csv(chart.DecisionOwner)}");
+            lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Action trigger")},,,,{Csv("")},,{Csv(chart.DecisionThreshold)}");
+            lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Formula")},,,,{Csv("")},,{Csv(chart.Formula)}");
             lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Finding")},,,,{Csv("")},,{Csv(chart.Finding)}");
             lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Recommended action")},,,,{Csv("")},,{Csv(chart.RecommendedAction)}");
             lines.Add($"Metadata,{Csv(chart.Title)},{Csv("Source")},,,,{Csv("")},,{Csv(chart.Source)}");
@@ -102,7 +106,11 @@ public partial class MainWindow
         foreach (var chart in charts)
         {
             document.Blocks.Add(new Paragraph(new Run(chart.Title)) { FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brush("ForestDarkBrush"), Margin = new Thickness(0, 18, 0, 3), BreakPageBefore = false });
-            document.Blocks.Add(new Paragraph(new Run(chart.BusinessQuestion)) { FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+            document.Blocks.Add(new Paragraph(new Run(chart.BusinessQuestion)) { FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 3) });
+            if (!string.IsNullOrWhiteSpace(chart.DecisionRationale))
+                document.Blocks.Add(new Paragraph(new Run($"Why this graph matters ({chart.DecisionOwner}): {chart.DecisionRationale}")) { Margin = new Thickness(0, 0, 0, 2), Foreground = Brush("MutedBrush") });
+            if (!string.IsNullOrWhiteSpace(chart.DecisionThreshold))
+                document.Blocks.Add(new Paragraph(new Run($"Action trigger: {chart.DecisionThreshold} · Formula: {chart.Formula}")) { FontSize = 9, Margin = new Thickness(0, 0, 0, 4), Foreground = Brush("MutedBrush") });
             document.Blocks.Add(new Paragraph(new Run($"Finding: {chart.Finding}")) { Margin = new Thickness(0, 0, 0, 3) });
             document.Blocks.Add(new Paragraph(new Run($"Recommended action: {chart.RecommendedAction}")) { Margin = new Thickness(0, 0, 0, 6) });
             foreach (var point in chart.Points)

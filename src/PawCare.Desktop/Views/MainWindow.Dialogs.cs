@@ -11,40 +11,110 @@ public partial class MainWindow
     {
         if (!RequireSubscribed("clients")) return;
         var dialog = new RecordDialog(this, existing is null ? "Add client & patient" : "Client & patient profile",
-            "Contact and patient details stay connected in one care record.",
+            "Contact and patient details stay connected across Appointments, Inquiries, Reminders, Feedback, and Promotions.",
             [
                 new("client", "Client name", Value: existing?.ClientName),
                 new("phone", "Mobile number", Value: existing?.Phone),
-                new("email", "Email address", Value: existing?.Email),
+                new("email", "Email address", Value: existing?.Email, Help: "Used for automated appointment reminders, feedback updates, and promotional offers."),
                 new("address", "City / address", Value: existing?.Address),
                 new("pet", "Patient name", Value: existing?.PetName),
                 new("species", "Species", FieldKind.Choice, existing?.Species ?? "Dog", ["Dog", "Cat", "Rabbit", "Bird", "Other"]),
                 new("breed", "Breed", Value: existing?.Breed),
                 new("sex", "Sex", FieldKind.Choice, existing?.Sex ?? "Male", ["Male", "Female", "Unknown"]),
                 new("birthday", "Birthday", FieldKind.Date, existing?.Birthday, Required: false),
-                new("consent", "Client consents to relevant clinic reminders and promotional communications.", FieldKind.CheckBox, existing?.MarketingConsent ?? false, Required: false, SpanColumns: true)
-            ]);
+                new("consent", "Client consents to clinic reminders and promotional offers (required to appear in Promotions).", FieldKind.CheckBox, existing?.MarketingConsent ?? true, Required: false, SpanColumns: true)
+            ],
+            validate: values =>
+            {
+                var email = (Convert.ToString(values["email"]) ?? string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(email) && !ClientEmailService.IsValidAddress(email))
+                    return "Enter a valid email address (for example, client@example.com).";
+                return null;
+            });
         if (dialog.ShowModal() != true) return;
+
+        var oldName = existing?.ClientName;
+        var oldPet = existing?.PetName;
+        var oldPhone = existing?.Phone;
+        var oldEmail = existing?.Email;
 
         var record = existing ?? new ClientRecord { Id = _store.NextId("CL", 1050, Data.Clients.Count) };
         record.ClientName = dialog.Text("client"); record.Phone = dialog.Text("phone"); record.Email = dialog.Text("email"); record.Address = dialog.Text("address");
         record.PetName = dialog.Text("pet"); record.Species = dialog.Text("species"); record.Breed = dialog.Text("breed"); record.Sex = dialog.Text("sex");
         record.Birthday = dialog.Date("birthday"); record.MarketingConsent = dialog.Bool("consent");
-        if (existing is null) Data.Clients.Insert(0, record);
+        if (existing is null)
+            Data.Clients.Insert(0, record);
+        else
+            PropagateClientProfileChanges(record, oldName, oldPet, oldPhone, oldEmail);
+
         PersistAndRefresh("clients", "●", existing is null ? "New client added" : "Client profile updated", $"{record.ClientName} · {record.PetName}");
+    }
+
+    private void PropagateClientProfileChanges(ClientRecord updated, string? oldName, string? oldPet, string? oldPhone, string? oldEmail)
+    {
+        foreach (var appointment in Data.Appointments.Where(x => x.ClientId == updated.Id || (Same(x.ClientName, oldName) && Same(x.PetName, oldPet))))
+        {
+            appointment.ClientId = updated.Id;
+            appointment.ClientName = updated.ClientName;
+            appointment.PetName = updated.PetName;
+        }
+        foreach (var inquiry in Data.Inquiries.Where(x => Same(x.ClientName, oldName) && (string.IsNullOrWhiteSpace(x.PetName) || Same(x.PetName, oldPet))))
+        {
+            inquiry.ClientName = updated.ClientName;
+            if (!string.IsNullOrWhiteSpace(inquiry.PetName)) inquiry.PetName = updated.PetName;
+            if (Same(inquiry.Contact, oldEmail) && !string.IsNullOrWhiteSpace(updated.Email)) inquiry.Contact = updated.Email;
+            else if (Same(inquiry.Contact, oldPhone) && !string.IsNullOrWhiteSpace(updated.Phone)) inquiry.Contact = updated.Phone;
+        }
+        foreach (var reminder in Data.Reminders.Where(x => x.ClientId == updated.Id || (Same(x.ClientName, oldName) && Same(x.PetName, oldPet))))
+        {
+            reminder.ClientId = updated.Id;
+            reminder.ClientName = updated.ClientName;
+            reminder.PetName = updated.PetName;
+        }
+        foreach (var feedback in Data.Feedback.Where(x => Same(x.ClientName, oldName) && Same(x.PetName, oldPet)))
+        {
+            feedback.ClientName = updated.ClientName;
+            feedback.PetName = updated.PetName;
+            if (Same(feedback.Contact, oldEmail) && !string.IsNullOrWhiteSpace(updated.Email)) feedback.Contact = updated.Email;
+            else if (Same(feedback.Contact, oldPhone) && !string.IsNullOrWhiteSpace(updated.Phone)) feedback.Contact = updated.Phone;
+        }
+        foreach (var consultation in Data.Consultations.Where(x => Same(x.ClientName, oldName) && Same(x.PetName, oldPet)))
+        {
+            consultation.ClientName = updated.ClientName;
+            consultation.PetName = updated.PetName;
+        }
+    }
+
+    private Dictionary<string, ClientRecord> BuildRegisteredClientChoices(out List<string> labels, string manualOption)
+    {
+        labels = [manualOption];
+        var map = new Dictionary<string, ClientRecord>(StringComparer.Ordinal);
+        foreach (var client in Data.Clients)
+        {
+            var contact = ClientEmailService.IsValidAddress(client.Email) ? client.Email.Trim() : client.Phone.Trim();
+            var label = $"{client.ClientName} — {client.PetName} · {contact} ({client.Id})";
+            if (!map.ContainsKey(label))
+            {
+                map[label] = client;
+                labels.Add(label);
+            }
+        }
+        return map;
     }
 
     private void OpenAppointmentDialog(AppointmentRecord? existing = null)
     {
         if (!RequireSubscribed("appointments")) return;
         if (_session.Role is not (UserRole.Receptionist or UserRole.Admin)) return;
-        var clientOptions = Data.Clients.Select(x => x.Display).ToArray();
-        if (clientOptions.Length == 0)
+        var clientMap = Data.Clients.ToDictionary(x => $"{x.ClientName} — {x.PetName} ({x.Id})", x => x, StringComparer.Ordinal);
+        if (clientMap.Count == 0)
         {
             System.Windows.MessageBox.Show(this, "Add a client and patient profile before booking an appointment.", "Client profile needed", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             return;
         }
-        var selectedDisplay = existing is null ? clientOptions.FirstOrDefault() : Data.Clients.FirstOrDefault(x => x.Id == existing.ClientId)?.Display;
+        var selectedDisplay = existing is null
+            ? clientMap.Keys.First()
+            : clientMap.FirstOrDefault(x => x.Value.Id == existing.ClientId || (Same(x.Value.ClientName, existing.ClientName) && Same(x.Value.PetName, existing.PetName))).Key ?? clientMap.Keys.First();
         var veterinarianOptions = _master.GetStaff(_session.TenantId, UserRole.Veterinarian)
             .Where(x => x.IsActive)
             .Select(x => x.FullName.Trim())
@@ -61,7 +131,7 @@ public partial class MainWindow
         var dialog = new RecordDialog(this, existing is null ? "Book appointment" : "Update appointment",
             "Record the visit details needed by the front desk and care team.",
             [
-                new("client", "Client & patient", FieldKind.Choice, selectedDisplay, clientOptions),
+                new("client", "Client & patient", FieldKind.Choice, selectedDisplay, clientMap.Keys.ToArray()),
                 new("service", "Service", FieldKind.Choice, existing?.Service ?? "Annual wellness exam", ["Annual wellness exam", "Core vaccination", "Dermatology follow-up", "Dental assessment", "Senior care assessment", "Nail trim & wellness"]),
                 new("date", "Date", FieldKind.Date, existing?.Date ?? DateTime.Today),
                 new("time", "Appointment time", FieldKind.Time12, existing?.Time ?? "09:00", Help: "Choose the hour, minutes, and AM or PM."),
@@ -71,7 +141,7 @@ public partial class MainWindow
             ]);
         if (dialog.ShowModal() != true) return;
 
-        var client = Data.Clients.First(x => x.Display == dialog.Text("client"));
+        var client = clientMap[dialog.Text("client")];
         var record = existing ?? new AppointmentRecord { Id = _store.NextId("AP", 2093, Data.Appointments.Count) };
         record.ClientId = client.Id; record.ClientName = client.ClientName; record.PetName = client.PetName; record.Service = dialog.Text("service");
         record.Date = dialog.Date("date") ?? DateTime.Today; record.Time = dialog.Text("time"); record.Veterinarian = dialog.Text("vet");
@@ -84,9 +154,17 @@ public partial class MainWindow
     {
         if (!RequireSubscribed("inquiries")) return;
         if (_session.Role != UserRole.Receptionist) return;
+        const string manualOption = "(New lead / enter manually)";
+        var clientMap = BuildRegisteredClientChoices(out var clientLabels, manualOption);
+        var matchedClientLabel = existing is null
+            ? manualOption
+            : clientMap.FirstOrDefault(x => Same(x.Value.ClientName, existing.ClientName) && (string.IsNullOrWhiteSpace(existing.PetName) || Same(x.Value.PetName, existing.PetName))).Key ?? manualOption;
+
         var dialog = new RecordDialog(this, existing is null ? "Log client inquiry" : "Inquiry record",
-            "Structured fields turn every conversation into useful follow-up and campaign data.",
+            "Choose a registered client to auto-fill their profile, or keep 'New lead' to log an unregistered caller.",
             [
+                new("registeredClient", "Registered client (auto-fill)", FieldKind.Choice, matchedClientLabel, clientLabels, Required: false,
+                    Help: "Any client added in Client profiles appears here immediately and fills name, contact, pet, and consent.", SpanColumns: true),
                 new("client", "Client or lead name", Value: existing?.ClientName, Help: "Use the registered client name when available, or enter the caller's name for a new lead."),
                 new("contact", "Contact detail", Value: existing?.Contact, Help: "Enter the phone number, email address, or Messenger name used for the response."),
                 new("pet", "Patient name", Value: existing?.PetName, Required: false, Help: "Optional when the caller has not registered a patient yet."),
@@ -100,7 +178,29 @@ public partial class MainWindow
                 new("status", "Status", FieldKind.Choice, existing?.Status ?? "New", ["New", "Open", "Follow-up", "Resolved", "Closed"]),
                 new("owner", "Assigned owner", Value: existing?.Owner ?? _session.Name),
                 new("consent", "Client consented to receive service follow-up messages on the preferred response channel.", FieldKind.CheckBox, existing?.CommunicationConsent ?? false, Required: false, SpanColumns: true)
-            ], validate: ValidateInquiry);
+            ],
+            validate: ValidateInquiry,
+            onFieldChanged: (key, dlg) =>
+            {
+                if (key is not ("registeredClient" or "preferred")) return;
+                if (!clientMap.TryGetValue(dlg.CurrentText("registeredClient"), out var selected)) return;
+                if (key == "registeredClient")
+                {
+                    dlg.SetText("client", selected.ClientName);
+                    dlg.SetText("pet", selected.PetName);
+                    dlg.SetBool("consent", selected.MarketingConsent);
+                    if (ClientEmailService.IsValidAddress(selected.Email) && !PromotionWorkflowService.HasValidPhone(selected.Phone))
+                        dlg.SetChoice("preferred", "Email");
+                }
+                var preferred = dlg.CurrentText("preferred");
+                var bestContact = preferred == "Email" && ClientEmailService.IsValidAddress(selected.Email)
+                    ? selected.Email.Trim()
+                    : PromotionWorkflowService.HasValidPhone(selected.Phone)
+                        ? selected.Phone.Trim()
+                        : selected.Email.Trim();
+                if (!string.IsNullOrWhiteSpace(bestContact))
+                    dlg.SetText("contact", bestContact);
+            });
         if (dialog.ShowModal() != true) return;
 
         var duplicate = Data.Inquiries.FirstOrDefault(x => x != existing && x.Status is not "Resolved" and not "Closed" &&
@@ -144,238 +244,20 @@ public partial class MainWindow
         return null;
     }
 
-    private void OpenReminderDialog(ReminderRecord? existing = null)
-    {
-        if (!RequireSubscribed("reminders")) return;
-        var dialog = new RecordDialog(this, existing is null ? "Schedule reminder" : "Edit reminder",
-            "Plan the next client touchpoint and keep communication consistent.",
-            [
-                new("client", "Client name", Value: existing?.ClientName),
-                new("pet", "Patient name", Value: existing?.PetName),
-                new("type", "Reminder type", FieldKind.Choice, existing?.Type ?? "Appointment reminder", ["Appointment reminder", "Post-visit check-in", "Vaccination reminder", "Medication follow-up", "Wellness recall"]),
-                new("channel", "Channel", FieldKind.Choice, existing?.Channel ?? "SMS", ["SMS", "Email", "Phone", "Messenger"]),
-                new("due", "Due date", FieldKind.Date, existing?.DueDate ?? DateTime.Today.AddDays(1)),
-                new("status", "Status", FieldKind.Choice, existing?.Status ?? "Scheduled", ["Pending", "Scheduled", "Sent"]),
-                new("message", "Message", FieldKind.Multiline, existing?.Message, SpanColumns: true)
-            ]);
-        if (dialog.ShowModal() != true) return;
-        var record = existing ?? new ReminderRecord { Id = _store.NextId("REM", 813, Data.Reminders.Count) };
-        record.ClientName = dialog.Text("client"); record.PetName = dialog.Text("pet"); record.Type = dialog.Text("type");
-        record.Channel = dialog.Text("channel"); record.DueDate = dialog.Date("due") ?? DateTime.Today.AddDays(1); record.Status = dialog.Text("status"); record.Message = dialog.Text("message");
-        if (existing is null) Data.Reminders.Insert(0, record);
-        PersistAndRefresh("reminders", "♢", existing is null ? "Reminder scheduled" : "Reminder updated", $"{record.ClientName} · {record.Type}");
-    }
-
-    private void OpenPromotionDialog(PromotionRecord? existing = null)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (_session.Role is not (UserRole.Receptionist or UserRole.Admin)) return;
-        if (existing?.Status is "Active" or "Completed")
-        {
-            OpenPromotionSummary(existing);
-            return;
-        }
-        var dialog = new RecordDialog(this, existing is null ? "Create promotional offer" : "Manage promotional offer",
-            existing?.Approval == "Rejected"
-                ? $"Revise the campaign, then submit it again. Review note: {existing.RejectionReason}"
-                : "Define a measurable, consent-aware campaign, save it as a draft, then submit it for approval.",
-            [
-                new("name", "Campaign name", Value: existing?.Name),
-                new("code", "Offer code", Value: existing?.Code),
-                new("value", "Offer value", Value: existing?.OfferValue, Help: "Example: 20% off or ₱500 off"),
-                new("audience", "Audience segment", FieldKind.Choice, existing?.Audience ?? "New puppy leads", ["New puppy leads", "Senior pets (7+ years)", "Pets due for dental care", "Inactive clients (6+ months)", "All consented clients"]),
-                new("channel", "Delivery channel", FieldKind.Choice, existing?.Channel ?? "SMS + Email", ["SMS + Email", "Email", "SMS"]),
-                new("status", "Delivery status", FieldKind.ReadOnly, existing?.Status ?? "Draft"),
-                new("start", "Start date", FieldKind.Date, existing?.StartDate ?? DateTime.Today.AddDays(2)),
-                new("end", "End date", FieldKind.Date, existing?.EndDate ?? DateTime.Today.AddDays(32)),
-                new("approval", "Review status", FieldKind.ReadOnly, existing?.ReviewStatus ?? "Draft"),
-                new("createdBy", "Created by", FieldKind.ReadOnly, existing?.CreatedBy ?? _session.Name),
-                new("goal", "Campaign goal", FieldKind.Multiline, existing?.Goal, SpanColumns: true),
-                new("reach", "Clients reached", FieldKind.ReadOnly, existing?.Reach ?? 0, Required: false),
-                new("claims", "Claims", FieldKind.ReadOnly, existing?.Claims ?? 0, Required: false),
-                new("conversion", "Conversion %", FieldKind.ReadOnly, existing?.Conversion ?? 0, Required: false),
-                new("consent", "Send only to clients with valid communication consent for the selected channel.", FieldKind.CheckBox, true, SpanColumns: true)
-            ],
-            validate: values =>
-            {
-                if (values["consent"] is not true) return "Confirm that this campaign will use only consented client records.";
-                var candidate = new PromotionRecord
-                {
-                    Id = existing?.Id ?? string.Empty,
-                    Name = Convert.ToString(values["name"])?.Trim() ?? string.Empty,
-                    Code = (Convert.ToString(values["code"]) ?? string.Empty).Trim().ToUpperInvariant(),
-                    OfferValue = Convert.ToString(values["value"])?.Trim() ?? string.Empty,
-                    Audience = Convert.ToString(values["audience"]) ?? string.Empty,
-                    Channel = Convert.ToString(values["channel"]) ?? string.Empty,
-                    StartDate = values["start"] as DateTime? ?? DateTime.Today,
-                    EndDate = values["end"] as DateTime? ?? DateTime.Today,
-                    Goal = Convert.ToString(values["goal"])?.Trim() ?? string.Empty
-                };
-                return PromotionWorkflowService.ValidateForSubmission(candidate, Data.Promotions, DateTime.Today);
-            });
-        if (dialog.ShowModal() != true) return;
-        var start = dialog.Date("start") ?? DateTime.Today;
-        var end = dialog.Date("end") ?? DateTime.Today.AddDays(30);
-        var record = existing ?? new PromotionRecord { Id = _store.NextId("PRO", 111, Data.Promotions.Count), Approval = "Draft", Status = "Draft", CreatedBy = _session.Name };
-        var changedTerms = existing is not null && (record.Name != dialog.Text("name") || record.Code != dialog.Text("code").ToUpperInvariant() || record.OfferValue != dialog.Text("value") || record.Audience != dialog.Text("audience") || record.Channel != dialog.Text("channel") || record.StartDate != start || record.EndDate != end || record.Goal != dialog.Text("goal"));
-        record.Name = dialog.Text("name"); record.Code = dialog.Text("code").ToUpperInvariant(); record.OfferValue = dialog.Text("value");
-        record.Audience = dialog.Text("audience"); record.Channel = dialog.Text("channel");
-        record.StartDate = start; record.EndDate = end;
-        if (changedTerms && record.Approval != "Draft") PromotionWorkflowService.ResetAfterMaterialEdit(record);
-        record.Goal = dialog.Text("goal");
-        if (existing is null) Data.Promotions.Insert(0, record);
-        PersistAndRefresh("promotions", "promotion", existing is null ? "Campaign draft created" : "Campaign draft updated", $"{record.Name} · {record.Audience}");
-    }
-
-    private void OpenPromotionSummary(PromotionRecord record)
-    {
-        var review = record.Approval == "Rejected" ? record.RejectionReason : record.ReviewStatus;
-        var dialog = new RecordDialog(this, record.Name, "Review campaign terms, delivery state, and measured performance.",
-            [
-                new("code", "Offer code", FieldKind.ReadOnly, record.Code),
-                new("offer", "Offer", FieldKind.ReadOnly, record.OfferValue),
-                new("audience", "Audience", FieldKind.ReadOnly, record.Audience),
-                new("channel", "Channel", FieldKind.ReadOnly, record.Channel),
-                new("schedule", "Schedule", FieldKind.ReadOnly, record.Schedule),
-                new("status", "Delivery status", FieldKind.ReadOnly, record.Status),
-                new("review", "Review status", FieldKind.ReadOnly, review, SpanColumns: true),
-                new("goal", "Campaign goal", FieldKind.ReadOnlyMultiline, record.Goal, SpanColumns: true),
-                new("reach", "Clients reached", FieldKind.ReadOnly, record.Reach),
-                new("claims", "Verified claims", FieldKind.ReadOnly, record.Claims),
-                new("conversion", "Conversion", FieldKind.ReadOnly, $"{record.Conversion}%")
-            ], "Close", showCancel: false);
-        dialog.ShowModal();
-    }
-
-    private void DecidePromotion(PromotionRecord? record, bool approve)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (_session.Role != UserRole.Admin) return;
-        if (record is null) { ShowSelectionRequired("promotional offer"); return; }
-        if (record.Approval != "Needs review")
-        {
-            System.Windows.MessageBox.Show(this, "Select a campaign that is waiting for review.", "Campaign review", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
-            return;
-        }
-        try
-        {
-            if (!approve)
-            {
-                var reason = new RecordDialog(this, "Request campaign changes", "Explain exactly what must change before this campaign can be submitted again.",
-                    [new("reason", "Required changes", FieldKind.Multiline, record.RejectionReason, SpanColumns: true)], "Request changes");
-                if (reason.ShowModal() != true) return;
-                PromotionWorkflowService.Reject(record, _session.Name, reason.Text("reason"), DateTime.Now);
-            }
-            else PromotionWorkflowService.Approve(record, Data.Promotions, _session.Name, DateTime.Now);
-            PersistAndRefresh("promotions", "check", approve ? "Campaign approved" : "Campaign changes requested", $"{record.Name} · {_session.Name}");
-        }
-        catch (InvalidOperationException exception)
-        {
-            System.Windows.MessageBox.Show(this, exception.Message, "Campaign review", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
-        }
-    }
-
-    private void SubmitPromotion(PromotionRecord? record)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (_session.Role is not (UserRole.Receptionist or UserRole.Admin)) return;
-        if (record is null) { ShowSelectionRequired("campaign draft"); return; }
-        try
-        {
-            PromotionWorkflowService.Submit(record, Data.Promotions, _session.Name, DateTime.Now);
-            PersistAndRefresh("promotions", "promotion", "Campaign submitted for review", $"{record.Name} · {_session.Name}");
-        }
-        catch (InvalidOperationException exception)
-        {
-            System.Windows.MessageBox.Show(this, exception.Message, "Submit campaign", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
-        }
-    }
-
-    private void StartPromotion(PromotionRecord? record)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (record is null) { ShowSelectionRequired("approved campaign"); return; }
-        try
-        {
-            PromotionWorkflowService.Start(record, DateTime.Now);
-            PersistAndRefresh("promotions", "promotion", "Campaign started", record.Name);
-        }
-        catch (InvalidOperationException exception)
-        {
-            System.Windows.MessageBox.Show(this, exception.Message, "Start campaign", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
-        }
-    }
-
-    private void CompletePromotion(PromotionRecord? record)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (record is null) { ShowSelectionRequired("active campaign"); return; }
-        try
-        {
-            PromotionWorkflowService.Complete(record, DateTime.Now);
-            PersistAndRefresh("promotions", "check", "Campaign completed", $"{record.Name} · {record.Performance}");
-        }
-        catch (InvalidOperationException exception)
-        {
-            System.Windows.MessageBox.Show(this, exception.Message, "Complete campaign", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
-        }
-    }
-
-    private void PreviewPromotionAudience(PromotionRecord? record)
-    {
-        if (record is null) { ShowSelectionRequired("promotional offer"); return; }
-        var audience = PromotionWorkflowService.MatchingAudience(Data, record);
-        var emailed = audience.Count(x => ClientEmailService.IsValidAddress(x.Email));
-        var smsReady = audience.Count(x => !string.IsNullOrWhiteSpace(x.Phone));
-        var alreadyReached = audience.Count(x => record.ContactedClientIds?.Contains(x.Id, StringComparer.Ordinal) == true);
-        var dialog = new RecordDialog(this, "Campaign audience preview", $"Live eligibility for {record.Audience}. No message is sent from this preview.",
-            [
-                new("eligible", "Consented clients", FieldKind.ReadOnly, audience.Count),
-                new("email", "Valid email", FieldKind.ReadOnly, emailed),
-                new("sms", "Phone available", FieldKind.ReadOnly, smsReady),
-                new("reached", "Already contacted", FieldKind.ReadOnly, alreadyReached),
-                new("remaining", "Remaining audience", FieldKind.ReadOnly, Math.Max(0, audience.Count - alreadyReached)),
-                new("rule", "Segment rule", FieldKind.ReadOnlyMultiline, AudienceRule(record.Audience), SpanColumns: true)
-            ], "Close", showCancel: false);
-        dialog.ShowModal();
-    }
-
-    private void RecordPromotionMetric(PromotionRecord? record, bool claim)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (record is null) { ShowSelectionRequired("promotional offer"); return; }
-        var dialog = new RecordDialog(this, claim ? "Record verified claims" : "Record external reach",
-            claim ? "Enter redemptions verified against this campaign's offer code." : "Add clients contacted outside the prepared email or SMS batches.",
-            [new("count", "Number to add", FieldKind.Number, 1)], "Record");
-        if (dialog.ShowModal() != true) return;
-        var count = dialog.Number("count");
-        try
-        {
-            if (claim) PromotionWorkflowService.RecordClaims(record, count);
-            else PromotionWorkflowService.RecordReach(record, count);
-            PersistAndRefresh("promotions", "promotion", claim ? "Campaign claims recorded" : "External campaign reach recorded", $"{record.Name} · {record.Performance}");
-        }
-        catch (InvalidOperationException exception)
-        {
-            System.Windows.MessageBox.Show(this, exception.Message, "Campaign performance", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
-        }
-    }
-
-    private static string AudienceRule(string audience) => audience switch
-    {
-        "New puppy leads" => "Consented dog owners whose patient birthday is within the last year.",
-        "Senior pets (7+ years)" => "Consented owners with a patient aged seven years or older.",
-        "Pets due for dental care" => "Consented clients linked to a dental appointment in this branch.",
-        "Inactive clients (6+ months)" => "Consented clients with no recorded visit in the last six months.",
-        _ => "All client profiles with recorded promotional consent."
-    };
-
     private void OpenFeedbackDialog(FeedbackRecord? existing = null)
     {
         if (!RequireSubscribed("feedback")) return;
+        const string manualOption = "(Enter manually)";
+        var clientMap = BuildRegisteredClientChoices(out var clientLabels, manualOption);
+        var matchedClientLabel = existing is null
+            ? manualOption
+            : clientMap.FirstOrDefault(x => Same(x.Value.ClientName, existing.ClientName) && Same(x.Value.PetName, existing.PetName)).Key ?? manualOption;
+
         var dialog = new RecordDialog(this, existing is null ? "Record complaint or feedback" : "Review complaint or feedback",
             "Capture the client experience, ownership, escalation, and promised follow-up in one record.",
             [
+                new("registeredClient", "Registered client (auto-fill)", FieldKind.Choice, matchedClientLabel, clientLabels, Required: false,
+                    Help: "Select any registered client to auto-fill name, email/phone, patient, and consent.", SpanColumns: true),
                 new("client", "Client name", Value: existing?.ClientName),
                 new("contact", "Contact detail", Value: existing?.Contact, Help: "Use the phone number, email address, or Messenger name the client expects PawCare to use."),
                 new("pet", "Patient name", Value: existing?.PetName),
@@ -391,8 +273,26 @@ public partial class MainWindow
                 new("lastContact", "Last client contact", FieldKind.ReadOnly, existing?.LastContact ?? "Not contacted", Required: false),
                 new("comment", "Client narrative", FieldKind.Multiline, existing?.Comment, Help: "Record the client’s concern or feedback in their own words and any immediate response given.", SpanColumns: true),
                 new("resolution", "Resolution and internal notes", FieldKind.Multiline, existing?.ResolutionNotes, Required: false, Help: "Document investigation, actions promised, and the final resolution.", SpanColumns: true),
-                new("consent", "Client consents to be contacted about this complaint or feedback case.", FieldKind.CheckBox, existing?.ConsentToFollowUp ?? false, Required: false, SpanColumns: true)
-            ], validate: ValidateFeedbackCase);
+                new("consent", "Client consents to be contacted about this complaint or feedback case.", FieldKind.CheckBox, existing?.ConsentToFollowUp ?? false, Required: false, SpanColumns: true),
+                new("autoEmail", existing is null
+                    ? "Send an automated acknowledgement email to the client upon saving (requires consent and valid email)."
+                    : "Send an automated status update email to the client upon saving (requires consent and valid email).",
+                    FieldKind.CheckBox, false, Required: false, SpanColumns: true)
+            ],
+            validate: ValidateFeedbackCase,
+            onFieldChanged: (key, dlg) =>
+            {
+                if (key != "registeredClient") return;
+                if (!clientMap.TryGetValue(dlg.CurrentText("registeredClient"), out var selected)) return;
+                dlg.SetText("client", selected.ClientName);
+                dlg.SetText("pet", selected.PetName);
+                var bestContact = ClientEmailService.IsValidAddress(selected.Email)
+                    ? selected.Email.Trim()
+                    : selected.Phone.Trim();
+                if (!string.IsNullOrWhiteSpace(bestContact))
+                    dlg.SetText("contact", bestContact);
+                dlg.SetBool("consent", selected.MarketingConsent);
+            });
         if (dialog.ShowModal() != true) return;
         var record = existing ?? new FeedbackRecord { Id = _store.NextId("FB", 513, Data.Feedback.Count), Date = DateTime.Today };
         record.ClientName = dialog.Text("client"); record.Contact = dialog.Text("contact"); record.PetName = dialog.Text("pet");
@@ -405,6 +305,8 @@ public partial class MainWindow
         if (existing is null) Data.Feedback.Insert(0, record);
         var destination = _session.Role == UserRole.Receptionist ? "feedback-intake" : "feedback";
         PersistAndRefresh(destination, "△", existing is null ? $"{record.CaseType} recorded" : $"{record.CaseType} updated", $"{record.ClientName} · {record.Category} · {record.Priority}");
+        if (dialog.Bool("autoEmail"))
+            TrySendAutomaticFeedbackEmailAsync(record, existing is null, destination);
     }
 
     private static string? ValidateFeedbackCase(IReadOnlyDictionary<string, object?> values)

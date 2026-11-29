@@ -202,6 +202,7 @@ public sealed class InquiryRecord
 public sealed class ReminderRecord
 {
     public string Id { get; set; } = string.Empty;
+    public string ClientId { get; set; } = string.Empty;
     public string ClientName { get; set; } = string.Empty;
     public string PetName { get; set; } = string.Empty;
     public string Type { get; set; } = string.Empty;
@@ -209,7 +210,17 @@ public sealed class ReminderRecord
     public DateTime DueDate { get; set; } = DateTime.Today.AddDays(1);
     public string Status { get; set; } = "Scheduled";
     public string Message { get; set; } = string.Empty;
+    public DateTime? SentUtc { get; set; }
     public string ClientPatient => $"{ClientName} · {PetName}";
+    public string DueDisplay => DueDate.ToString("MMM d, yyyy");
+    public string SentDisplay => SentUtc?.ToLocalTime().ToString("MMM d, yyyy h:mm tt") ?? (Status == "Sent" ? "Recorded sent" : "Not sent");
+    public string ScheduleState => Status == "Sent"
+        ? "Sent"
+        : DueDate.Date < DateTime.Today
+            ? "Overdue"
+            : DueDate.Date == DateTime.Today
+                ? "Due today"
+                : Status;
 }
 
 public sealed class PromotionRecord
@@ -239,10 +250,12 @@ public sealed class PromotionRecord
     public List<string> ContactedClientIds { get; set; } = [];
     public string Schedule => $"{StartDate:MMM d} – {EndDate:MMM d, yyyy}";
     public string Performance => $"{Reach} reached · {Claims} claims · {Conversion}%";
+    public string EffectiveStatus => Approval == "Approved" && Status == "Active" && DateTime.Today > EndDate.Date ? "Expired" : Status;
+    public string OfferSummary => string.IsNullOrWhiteSpace(OfferValue) ? Code : $"{OfferValue} · {Code}";
     public string ReviewStatus => Approval switch
     {
         "Approved" when !string.IsNullOrWhiteSpace(ApprovedBy) => $"Approved by {ApprovedBy}",
-        "Rejected" when !string.IsNullOrWhiteSpace(RejectionReason) => $"Rejected: {RejectionReason}",
+        "Rejected" when !string.IsNullOrWhiteSpace(RejectionReason) => $"Changes requested: {RejectionReason}",
         "Needs review" when !string.IsNullOrWhiteSpace(SubmittedBy) => $"Submitted by {SubmittedBy}",
         _ => Approval
     };

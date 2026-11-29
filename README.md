@@ -105,6 +105,6 @@ dotnet run --project src/PawCare.Desktop/PawCare.Desktop.csproj -c Release
 
 The test project creates temporary master and tenant databases on the configured test instance, verifies routing, database-per-tenant isolation, concurrency, sync, and backup, then removes only those test-prefixed databases. Set `PAWCARE_TEST_SQL_SERVER` to use a different test instance.
 
-See [PROCESS_FLOW.md](docs/PROCESS_FLOW.md) for the role matrix and complete data flow.
+See [PROCESS_FLOW.md](docs/PROCESS_FLOW.md) for the role matrix and complete data flow, and [BI_GRAPHS_DOCUMENTATION.md](docs/BI_GRAPHS_DOCUMENTATION.md) for the Tenant B role dashboard alignment and the six-graph Business Intelligence rationale, formulas, and action triggers.
 
 The professor-style EF Core API layer has a separate master directory and tenant CRM contexts for companies, devices, customers, products, suppliers, and inventory. See [PROF_CRM_SETUP.md](docs/PROF_CRM_SETUP.md) for the local migration command, API request examples, and how these tables relate to the existing desktop CRM.

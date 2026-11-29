@@ -35,12 +35,14 @@ public sealed class RecordDialog : Window
     private readonly Dictionary<string, Control> _controls = [];
     private readonly IReadOnlyList<FieldDefinition> _fields;
     private readonly Func<IReadOnlyDictionary<string, object?>, string?>? _validate;
+    private readonly Action<string, RecordDialog>? _onFieldChanged;
     private readonly TextBlock _errorText;
+    private bool _suppressFieldEvents;
 
     public IReadOnlyDictionary<string, object?> Values { get; private set; } = new Dictionary<string, object?>();
 
     public RecordDialog(Window owner, string title, string subtitle, IReadOnlyList<FieldDefinition> fields, string confirmLabel = "Save changes",
-        Func<IReadOnlyDictionary<string, object?>, string?>? validate = null, bool showCancel = true)
+        Func<IReadOnlyDictionary<string, object?>, string?>? validate = null, bool showCancel = true, Action<string, RecordDialog>? onFieldChanged = null)
     {
         Owner = owner;
         Title = title;
@@ -56,6 +58,7 @@ public sealed class RecordDialog : Window
         Background = Brushes.Transparent;
         _fields = fields;
         _validate = validate;
+        _onFieldChanged = onFieldChanged;
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -177,6 +180,53 @@ public sealed class RecordDialog : Window
     public DateTime? Date(string key) => Values.TryGetValue(key, out var value) ? value as DateTime? : null;
     public int Number(string key) => int.TryParse(Text(key), out var value) ? value : 0;
 
+    public string CurrentText(string key)
+    {
+        if (!_controls.TryGetValue(key, out var control)) return string.Empty;
+        return control switch
+        {
+            TextBox textBox => textBox.Text.Trim(),
+            ComboBox comboBox => comboBox.SelectedItem?.ToString() ?? string.Empty,
+            _ => string.Empty
+        };
+    }
+
+    public void SetText(string key, string value)
+    {
+        if (_controls.TryGetValue(key, out var control) && control is TextBox textBox)
+        {
+            _suppressFieldEvents = true;
+            try { textBox.Text = value; }
+            finally { _suppressFieldEvents = false; }
+        }
+    }
+
+    public void SetChoice(string key, string value)
+    {
+        if (_controls.TryGetValue(key, out var control) && control is ComboBox comboBox)
+        {
+            _suppressFieldEvents = true;
+            try { comboBox.SelectedItem = value; }
+            finally { _suppressFieldEvents = false; }
+        }
+    }
+
+    public void SetBool(string key, bool value)
+    {
+        if (_controls.TryGetValue(key, out var control) && control is CheckBox checkBox)
+        {
+            _suppressFieldEvents = true;
+            try { checkBox.IsChecked = value; }
+            finally { _suppressFieldEvents = false; }
+        }
+    }
+
+    private void RaiseFieldChanged(string key)
+    {
+        if (_suppressFieldEvents || _onFieldChanged is null) return;
+        _onFieldChanged(key, this);
+    }
+
     private FrameworkElement CreateField(FieldDefinition field)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 15) };
@@ -190,6 +240,8 @@ public sealed class RecordDialog : Window
                 FontSize = 11,
                 VerticalContentAlignment = VerticalAlignment.Top
             };
+            check.Checked += (_, _) => RaiseFieldChanged(field.Key);
+            check.Unchecked += (_, _) => RaiseFieldChanged(field.Key);
             _controls[field.Key] = check;
             panel.Children.Add(check);
         }
@@ -207,6 +259,8 @@ public sealed class RecordDialog : Window
                 FieldKind.ReadOnly => new TextBox { Text = Convert.ToString(field.Value) ?? string.Empty, IsReadOnly = true, Background = ResourceBrush("SagePaleBrush"), Style = (Style)Application.Current.FindResource("FieldTextBox") },
                 _ => new TextBox { Text = Convert.ToString(field.Value) ?? string.Empty, Style = (Style)Application.Current.FindResource("FieldTextBox") }
             };
+            if (control is ComboBox comboBox)
+                comboBox.SelectionChanged += (_, _) => RaiseFieldChanged(field.Key);
             _controls[field.Key] = control;
             panel.Children.Add(control);
         }

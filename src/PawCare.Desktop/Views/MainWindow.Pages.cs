@@ -12,91 +12,6 @@ namespace PawCare.Desktop.Views;
 
 public partial class MainWindow
 {
-    private UIElement BuildDashboardPage()
-    {
-        if (_session.Role == UserRole.Veterinarian) return BuildVeterinarianDashboard();
-        if (_session.Role == UserRole.Admin) return BuildAdminDashboard();
-        if (_session.Role == UserRole.SuperAdmin) return BuildSuperAdminDashboard();
-
-        var root = VerticalPage();
-        var date = new Border
-        {
-            Background = Brushes.White,
-            BorderBrush = Brush("LineBrush"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(13, 10, 13, 10),
-            Child = Text(DateTime.Today.ToString("dddd, MMMM d"), 10, Brush("MutedBrush"))
-        };
-
-        if (_session.Role == UserRole.Receptionist)
-        {
-            root.Children.Add(PageHeader("Front desk workspace", "Start the next task, manage today’s visits, and clear client follow-ups from one place.",
-                date,
-                PageIncluded("clients") ? ActionButton("Add client", (_, _) => OpenClientDialog(), false) : new StackPanel(),
-                PageIncluded("appointments") ? ActionButton("Book appointment", (_, _) => OpenAppointmentDialog()) : new StackPanel()));
-            root.Children.Add(BuildDashboardHero());
-            root.Children.Add(BuildQuickStartPanel());
-            var todayAppointments = Data.Appointments.Count(x => x.Date.Date == DateTime.Today);
-            var openInquiries = Data.Inquiries.Count(x => x.Status is not "Resolved" and not "Closed");
-            var followUpsDue = Data.Inquiries.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status is not "Resolved" and not "Closed")
-                + Data.Feedback.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status != "Closed")
-                + (PageIncluded("reminders") ? Data.Reminders.Count(x => x.DueDate.Date <= DateTime.Today && x.Status != "Sent") : 0);
-            var openCases = Data.Feedback.Count(x => x.Status is not "Reviewed" and not "Closed");
-            root.Children.Add(Metrics(
-                MetricCard("calendar", todayAppointments.ToString(), "Appointments today", "Today’s schedule", Brush("SageSoftBrush")),
-                MetricCard("message", openInquiries.ToString(), "Open inquiries", "Live workload", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-                MetricCard("reminder", followUpsDue.ToString(), "Follow-ups due", followUpsDue > 0 ? "Needs attention" : "All clear", Brush("GoldSoftBrush")),
-                MetricCard("feedback", openCases.ToString(), "Open client cases", "Complaints & feedback", new SolidColorBrush(Color.FromRgb(248, 233, 231)))));
-
-            var columns = new Grid();
-            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.55, GridUnitType.Star) });
-            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
-            var left = new StackPanel();
-            left.Children.Add(BuildTodayAppointmentsPanel());
-            left.Children.Add(BuildActivityPanel());
-            columns.Children.Add(left);
-            var right = new StackPanel();
-            right.Children.Add(BuildFrontDeskActionCenter());
-            right.Children.Add(BuildCarePulsePanel());
-            Grid.SetColumn(right, 2);
-            columns.Children.Add(right);
-            root.Children.Add(columns);
-        }
-        else
-        {
-            root.Children.Add(PageHeader("Operations overview", "Monitor client experience, appointment flow, and team follow-through.", date,
-                PageIncluded("reports") ? ActionButton("Open reports", (_, _) => Navigate("reports")) : ActionButton("Review feedback", (_, _) => Navigate("feedback"))));
-            root.Children.Add(BuildDashboardHero());
-            var escalations = Data.Feedback.Count(x => x.Status is "Open" or "Escalated");
-            var experienceMetric = PageIncluded("satisfaction")
-                ? MetricCard("heart", $"{(Data.Feedback.Count == 0 ? 0 : Data.Feedback.Average(x => x.Rating)):0.0}/5", "Client satisfaction", "Collected responses", Brush("GoldSoftBrush"))
-                : MetricCard("message", Data.Inquiries.Count(x => x.Status is not "Resolved" and not "Closed").ToString(), "Open inquiries", "Current workload", Brush("GoldSoftBrush"));
-            root.Children.Add(Metrics(
-                MetricCard("calendar", Data.Appointments.Count(x => x.Date >= DateTime.Today).ToString(), "Upcoming appointments", "Current schedule", Brush("SageSoftBrush")),
-                experienceMetric,
-                MetricCard("feedback", escalations.ToString(), "Open escalations", "Manager review", new SolidColorBrush(Color.FromRgb(248, 233, 231))),
-                MetricCard("message", Data.Inquiries.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status is not "Resolved" and not "Closed").ToString(), "Inquiry follow-ups", "Due or overdue", new SolidColorBrush(Color.FromRgb(232, 242, 244)))));
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
-            var left = new StackPanel();
-            left.Children.Add(BuildTodayAppointmentsPanel());
-            left.Children.Add(BuildVisitVolumePanel());
-            grid.Children.Add(left);
-            var right = new StackPanel();
-            right.Children.Add(BuildManagerActionCenter());
-            right.Children.Add(BuildTeamTargetsPanel());
-            Grid.SetColumn(right, 2);
-            grid.Children.Add(right);
-            root.Children.Add(grid);
-        }
-        return root;
-    }
-
     private UIElement BuildClientsPage()
     {
         var root = VerticalPage();
@@ -239,34 +154,6 @@ public partial class MainWindow
         return root;
     }
 
-    private UIElement BuildRemindersPage()
-    {
-        var root = VerticalPage();
-        var table = Table(Data.Reminders,
-            Column("TYPE", nameof(ReminderRecord.Type), 185), Column("CLIENT & PATIENT", nameof(ReminderRecord.ClientPatient), 190),
-            Column("CHANNEL", nameof(ReminderRecord.Channel), 100), Column("DUE", nameof(ReminderRecord.DueDate), 120),
-            Column("STATUS", nameof(ReminderRecord.Status), 100), Column("MESSAGE", nameof(ReminderRecord.Message), 360));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is ReminderRecord record) OpenReminderDialog(record); };
-        root.Children.Add(PageHeader("Reminders & follow-ups", "Schedule thoughtful touchpoints across the client care journey.",
-            ActionButton("Record sent", (_, _) => { if (table.SelectedItem is ReminderRecord r) { if (MessageBox.Show(this, "Confirm that you sent this reminder through the selected channel.", "Record delivery", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes) { r.Status = "Sent"; PersistAndRefresh("reminders", "♢", "Reminder sent", $"{r.Type} · {r.ClientName}"); } } else ShowSelectionRequired("reminder"); }, false),
-            ActionButton("Email reminder", (_, _) => OpenReminderEmail(table.SelectedItem as ReminderRecord), false),
-            ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Reminders, table.SelectedItem as ReminderRecord, "reminders", "reminder"), false),
-            ActionButton("＋ New reminder", (_, _) => OpenReminderDialog())));
-        root.Children.Add(Metrics(
-            MetricCard("reminder", Data.Reminders.Count(x => x.DueDate.Date <= DateTime.Today && x.Status != "Sent").ToString(), "Due now", "Requires follow-through", Brush("GoldSoftBrush")),
-            MetricCard("calendar", Data.Reminders.Count(x => x.Status == "Scheduled").ToString(), "Scheduled", "Upcoming messages", Brush("SageSoftBrush")),
-            MetricCard("check", Data.Reminders.Count(x => x.Status == "Sent").ToString(), "Completed", "Recorded as sent", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("message", Data.Reminders.Count(x => x.Channel == "Email").ToString(), "Email follow-ups", "Selected channel", Brush("SageSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search client, patient or reminder type" };
-        var filter = ChoiceFilter(["All statuses", "Pending", "Scheduled", "Sent"]);
-        var view = ResetView(Data.Reminders);
-        void Apply() { var term = search.Text.Trim(); var status = filter.SelectedItem?.ToString(); view.Filter = item => item is ReminderRecord r && (string.IsNullOrEmpty(term) || Contains(r.ClientName, term) || Contains(r.PetName, term) || Contains(r.Type, term)) && (status == "All statuses" || r.Status == status); }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
-    }
-
     private UIElement BuildFeedbackIntakePage()
     {
         var root = VerticalPage();
@@ -305,49 +192,6 @@ public partial class MainWindow
         }
         search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply();
         root.Children.Add(Toolbar(search, filter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
-    }
-
-    private UIElement BuildPromotionsPage()
-    {
-        var root = VerticalPage();
-        var table = Table(Data.Promotions,
-            Column("CAMPAIGN", nameof(PromotionRecord.Name), 180), Column("CODE", nameof(PromotionRecord.Code), 105),
-            Column("OFFER", nameof(PromotionRecord.OfferValue), 100), Column("AUDIENCE", nameof(PromotionRecord.Audience), 180),
-            Column("CHANNEL", nameof(PromotionRecord.Channel), 110), Column("SCHEDULE", nameof(PromotionRecord.Schedule), 145),
-            Column("STATUS", nameof(PromotionRecord.Status), 90), Column("REVIEW", nameof(PromotionRecord.ReviewStatus), 160),
-            Column("PERFORMANCE", nameof(PromotionRecord.Performance), 190));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is PromotionRecord record) OpenPromotionDialog(record); };
-        root.Children.Add(PageHeader("Campaigns & promotional offers", "Create a draft, submit it for review, deliver only to consented clients, and measure verified results.",
-            ActionButton("Edit / review", (_, _) => { if (table.SelectedItem is PromotionRecord record) OpenPromotionDialog(record); else ShowSelectionRequired("promotional offer"); }, false),
-            ActionButton("Preview audience", (_, _) => PreviewPromotionAudience(table.SelectedItem as PromotionRecord), false),
-            ActionButton("Submit for approval", (_, _) => SubmitPromotion(table.SelectedItem as PromotionRecord), false),
-            _session.Role == UserRole.Admin ? ActionButton("Approve", (_, _) => DecidePromotion(table.SelectedItem as PromotionRecord, true), false) : new StackPanel(),
-            _session.Role == UserRole.Admin ? ActionButton("Request changes", (_, _) => DecidePromotion(table.SelectedItem as PromotionRecord, false), false) : new StackPanel(),
-            ActionButton("Start campaign", (_, _) => StartPromotion(table.SelectedItem as PromotionRecord), false),
-            ActionButton("Prepare audience", (_, _) => OpenCampaignDelivery(table.SelectedItem as PromotionRecord), false),
-            ActionButton("Email one client", (_, _) => OpenPromotionEmail(table.SelectedItem as PromotionRecord), false),
-            ActionButton("Record external reach", (_, _) => RecordPromotionMetric(table.SelectedItem as PromotionRecord, false), false),
-            ActionButton("Record claim", (_, _) => RecordPromotionMetric(table.SelectedItem as PromotionRecord, true), false),
-            ActionButton("Complete", (_, _) => CompletePromotion(table.SelectedItem as PromotionRecord), false),
-            ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Promotions, table.SelectedItem as PromotionRecord, "promotions", "promotional offer"), false),
-            ActionButton("Create campaign", (_, _) => OpenPromotionDialog())));
-        var totalReach = Data.Promotions.Sum(x => x.Reach);
-        var totalClaims = Data.Promotions.Sum(x => x.Claims);
-        var conversion = totalReach == 0 ? 0 : (int)Math.Round(totalClaims * 100d / totalReach);
-        root.Children.Add(Metrics(
-            MetricCard("promotion", Data.Promotions.Count(x => x.Status == "Active" && x.Approval == "Approved").ToString(), "Active campaigns", "Ready for delivery", Brush("SageSoftBrush")),
-            MetricCard("audit", Data.Promotions.Count(x => x.Approval == "Needs review").ToString(), "Waiting for review", "Admin decision needed", Brush("GoldSoftBrush")),
-            MetricCard("clients", totalReach.ToString(), "Clients reached", $"{totalClaims} verified claims", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("reports", $"{conversion}%", "Campaign conversion", "Claims divided by reach", Brush("SageSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search campaign, offer code, audience, creator or reviewer" };
-        var filter = ChoiceFilter(["All statuses", "Active", "Scheduled", "Draft", "Completed"]);
-        var reviewFilter = ChoiceFilter(["All review states", "Draft", "Needs review", "Approved", "Rejected"]);
-        var view = ResetView(Data.Promotions);
-        void Apply() { var term = search.Text.Trim(); var status = filter.SelectedItem?.ToString(); var review = reviewFilter.SelectedItem?.ToString(); view.Filter = item => item is PromotionRecord p && (string.IsNullOrEmpty(term) || Contains(p.Name, term) || Contains(p.Code, term) || Contains(p.Audience, term) || Contains(p.CreatedBy, term) || Contains(p.ApprovedBy, term)) && (status == "All statuses" || p.Status == status) && (review == "All review states" || p.Approval == review); }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply(); reviewFilter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter, reviewFilter));
         root.Children.Add(Panel(table, new Thickness(0)));
         return root;
     }
@@ -448,129 +292,6 @@ public partial class MainWindow
         return border;
     }
 
-    private Border BuildDashboardHero()
-    {
-        var receptionist = _session.Role == UserRole.Receptionist;
-        var openInquiries = Data.Inquiries.Count(x => x.Status is not "Resolved" and not "Closed");
-        var followUps = Data.Inquiries.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status is not "Resolved" and not "Closed")
-            + Data.Feedback.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status != "Closed")
-            + (PageIncluded("reminders") ? Data.Reminders.Count(x => x.DueDate.Date <= DateTime.Today && x.Status != "Sent") : 0);
-        var urgentCases = Data.Feedback.Count(x => x.Priority == "Urgent" && x.Status != "Closed");
-        var nextAppointment = Data.Appointments
-            .Where(x => x.Date.Date == DateTime.Today && x.Status is not "Completed" and not "Cancelled")
-            .OrderBy(x => x.Time)
-            .FirstOrDefault();
-
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.55, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.7, GridUnitType.Star) });
-
-        var message = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        message.Children.Add(new TextBlock
-        {
-            Text = receptionist ? "Today’s care coordination" : "Clinic performance at a glance",
-            FontFamily = DisplayFont,
-            FontSize = 21,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = Brushes.White,
-            Margin = new Thickness(0, 0, 0, 7)
-        });
-        message.Children.Add(Text(
-            receptionist
-                ? "Keep appointments, inquiries, complaints, feedback, and follow-ups connected from the first conversation."
-                : "Monitor visit flow and client experience, then move directly to the work that needs attention.",
-            11, new SolidColorBrush(Color.FromRgb(199, 210, 203))));
-        var chips = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 17, 0, 0) };
-        var visitsToday = Data.Appointments.Count(x => x.Date.Date == DateTime.Today);
-        chips.Children.Add(HeroChip($"{visitsToday} {(visitsToday == 1 ? "visit" : "visits")} today"));
-        chips.Children.Add(HeroChip($"{openInquiries} open inquiries"));
-        chips.Children.Add(HeroChip(receptionist ? $"{followUps} follow-ups" : $"{urgentCases} urgent cases", urgentCases > 0 && !receptionist));
-        message.Children.Add(chips);
-        grid.Children.Add(message);
-
-        var separator = new Border { Width = 1, Background = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255)), Margin = new Thickness(24, 0, 24, 0) };
-        Grid.SetColumn(separator, 1);
-        grid.Children.Add(separator);
-
-        var priority = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        priority.Children.Add(Text("Next priority", 10, Brush("GoldBrush"), FontWeights.SemiBold));
-        if (receptionist && nextAppointment is not null)
-        {
-            priority.Children.Add(new TextBlock { Text = nextAppointment.PetName, FontFamily = DisplayFont, FontSize = 20, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 7, 0, 2) });
-            priority.Children.Add(Text($"{nextAppointment.Service} · {nextAppointment.Visit.Split('·').Last().Trim()}", 10, new SolidColorBrush(Color.FromRgb(199, 210, 203))));
-            priority.Children.Add(Text(nextAppointment.ClientName, 10, Brushes.White, FontWeights.SemiBold));
-        }
-        else
-        {
-            priority.Children.Add(new TextBlock { Text = urgentCases > 0 ? $"{urgentCases} case{(urgentCases == 1 ? "" : "s")}" : "All clear", FontFamily = DisplayFont, FontSize = 20, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 7, 0, 2) });
-            priority.Children.Add(Text(urgentCases > 0 ? "Urgent experience review" : "No urgent escalations", 10, new SolidColorBrush(Color.FromRgb(199, 210, 203))));
-            priority.Children.Add(Text("Open feedback queue", 10, Brushes.White, FontWeights.SemiBold));
-        }
-        Grid.SetColumn(priority, 2);
-        grid.Children.Add(priority);
-
-        return new Border
-        {
-            Background = Brush("ForestBrush"),
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(25, 22, 25, 22),
-            Margin = new Thickness(0, 0, 0, 18),
-            Child = grid
-        };
-    }
-
-    private static Border HeroChip(string value, bool urgent = false)
-    {
-        return new Border
-        {
-            Background = urgent ? Brush("GoldBrush") : new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
-            BorderBrush = urgent ? Brush("GoldBrush") : new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(10, 6, 10, 6),
-            Margin = new Thickness(0, 0, 8, 0),
-            Child = Text(value, 9, urgent ? Brush("ForestDarkBrush") : Brushes.White, FontWeights.SemiBold)
-        };
-    }
-
-    private Border BuildFrontDeskActionCenter()
-    {
-        var openInquiries = Data.Inquiries.Count(x => x.Status is not "Resolved" and not "Closed");
-        var openCases = Data.Feedback.Count(x => x.CaseType is "Complaint" or "Feedback" && x.Status is not "Reviewed" and not "Closed");
-        var followUps = Data.Reminders.Count(x => x.Status != "Sent");
-
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Front desk action center", "Open each queue without searching the menu"));
-        if (PageIncluded("inquiries")) panel.Children.Add(ActionQueueButton("message", "Client inquiries", "Review and respond to open conversations", openInquiries, (_, _) => Navigate("inquiries")));
-        if (PageIncluded("feedback-intake")) panel.Children.Add(ActionQueueButton("feedback", "Complaints & feedback", "Capture details and maintain follow-through", openCases, (_, _) => Navigate("feedback-intake"), openCases > 0));
-        if (PageIncluded("reminders")) panel.Children.Add(ActionQueueButton("reminder", "Reminders & follow-ups", "Complete scheduled client commitments", followUps, (_, _) => Navigate("reminders")));
-        if (PageIncluded("promotions")) panel.Children.Add(ActionQueueButton("promotion", "Promotional offers", "Manage consent-aware campaigns", Data.Promotions.Count(x => x.Status == "Active"), (_, _) => Navigate("promotions")));
-        var border = Panel(panel, new Thickness(18, 18, 18, 12));
-        border.Margin = new Thickness(0, 0, 0, 16);
-        return border;
-    }
-
-    private Border BuildManagerActionCenter()
-    {
-        var escalations = Data.Feedback.Count(x => x.Status is "Open" or "Escalated");
-        var unreviewed = Data.Feedback.Count(x => x.Status != "Reviewed" && x.Status != "Closed");
-        var upcoming = Data.Appointments.Count(x => x.Date >= DateTime.Today && x.Status != "Completed");
-        var inquiryFollowUps = Data.Inquiries.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status is not "Resolved" and not "Closed");
-
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Management action center", "Move from client context to accountable follow-through"));
-        if (PageIncluded("clients")) panel.Children.Add(ActionQueueButton("clients", "Client & patient directory", "Check contact and patient context", Data.Clients.Count, (_, _) => Navigate("clients")));
-        if (PageIncluded("appointments")) panel.Children.Add(ActionQueueButton("calendar", "Appointment operations", "Review the upcoming visit pipeline", upcoming, (_, _) => Navigate("appointments")));
-        if (PageIncluded("inquiries")) panel.Children.Add(ActionQueueButton("message", "Inquiry follow-ups", "Review due and overdue responses", inquiryFollowUps, (_, _) => Navigate("inquiries"), inquiryFollowUps > 0));
-        if (PageIncluded("feedback")) panel.Children.Add(ActionQueueButton("feedback", "Feedback & escalations", "Assign ownership and close the loop", escalations, (_, _) => Navigate("feedback"), escalations > 0));
-        if (PageIncluded("satisfaction")) panel.Children.Add(ActionQueueButton("heart", "Client satisfaction", "Review collected experience signals", unreviewed, (_, _) => Navigate("satisfaction")));
-        if (PageIncluded("reports")) panel.Children.Add(ActionQueueButton("reports", "Reports", "Turn CRM activity into decisions", Data.Feedback.Count, (_, _) => Navigate("reports")));
-        var border = Panel(panel, new Thickness(18, 18, 18, 12));
-        border.Margin = new Thickness(0, 0, 0, 16);
-        return border;
-    }
-
     private static Button ActionQueueButton(string iconKey, string title, string subtitle, int count, RoutedEventHandler click, bool attention = false)
     {
         var content = new Grid();
@@ -624,23 +345,6 @@ public partial class MainWindow
         return button;
     }
 
-    private Border BuildQuickStartPanel()
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Start a front desk task", "Create a record directly; use the navigation for queues, search, and review."));
-        var grid = new UniformGrid { Columns = 3 };
-        if (PageIncluded("appointments")) grid.Children.Add(QuickButton("calendar", "Book appointment", "Schedule a client visit", (_, _) => OpenAppointmentDialog()));
-        if (PageIncluded("clients")) grid.Children.Add(QuickButton("clients", "Add client & patient", "Create a connected profile", (_, _) => OpenClientDialog()));
-        if (PageIncluded("inquiries")) grid.Children.Add(QuickButton("message", "Log inquiry", "Capture a conversation", (_, _) => OpenInquiryDialog()));
-        if (PageIncluded("feedback-intake")) grid.Children.Add(QuickButton("feedback", "Record feedback", "Create a client experience case", (_, _) => OpenFeedbackDialog()));
-        if (PageIncluded("reminders")) grid.Children.Add(QuickButton("reminder", "Schedule follow-up", "Keep a client commitment", (_, _) => OpenReminderDialog()));
-        if (PageIncluded("promotions")) grid.Children.Add(QuickButton("promotion", "Create offer", "Build a consent-aware campaign", (_, _) => OpenPromotionDialog()));
-        panel.Children.Add(grid);
-        var border = Panel(panel, new Thickness(18, 18, 10, 10));
-        border.Margin = new Thickness(0, 0, 0, 18);
-        return border;
-    }
-
     private Border BuildActivityPanel()
     {
         var panel = new StackPanel();
@@ -648,33 +352,6 @@ public partial class MainWindow
         foreach (var item in Data.Activities.Take(5)) panel.Children.Add(InfoRow(item.Time, item.Title, item.Detail, "Updated"));
         var border = Panel(panel); border.Margin = new Thickness(0, 0, 0, 16); return border;
     }
-
-    private Border BuildCarePulsePanel()
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Record quality", "Calculated from the CRM data shown in each module"));
-        panel.Children.Add(ProgressRow("Inquiries resolved", Percentage(Data.Inquiries.Count(x => x.Status is "Resolved" or "Closed"), Data.Inquiries.Count), 100, false, true));
-        if (PageIncluded("reminders"))
-            panel.Children.Add(ProgressRow("Reminders completed", Percentage(Data.Reminders.Count(x => x.Status == "Sent"), Data.Reminders.Count), 100, true, true));
-        else
-            panel.Children.Add(ProgressRow("Cases resolved", Percentage(Data.Feedback.Count(x => x.Status == "Closed"), Data.Feedback.Count), 100, true, true));
-        panel.Children.Add(ProgressRow("Contact profiles complete", Percentage(Data.Clients.Count(x => !string.IsNullOrWhiteSpace(x.Phone) && !string.IsNullOrWhiteSpace(x.Email)), Data.Clients.Count), 100, false, true));
-        return Panel(panel);
-    }
-
-    private Border BuildVisitVolumePanel() => ReportPanel("Upcoming visit volume", "Appointments grouped by scheduled date", Data.Appointments
-        .Where(x => x.Date >= DateTime.Today)
-        .GroupBy(x => x.Date.Date)
-        .OrderBy(x => x.Key)
-        .Select(x => (x.Key.ToString("ddd, MMM d"), x.Count()))
-        .ToArray());
-
-    private Border BuildTeamTargetsPanel() => PercentReportPanel("Operational follow-through", "Calculated from current clinic records", new[]
-    {
-        ("Appointments completed", Percentage(Data.Appointments.Count(x => x.Status == "Completed"), Data.Appointments.Count)),
-        ("Inquiries resolved", Percentage(Data.Inquiries.Count(x => x.Status is "Resolved" or "Closed"), Data.Inquiries.Count)),
-        ("Feedback reviewed", Percentage(Data.Feedback.Count(x => x.Status is "Reviewed" or "Closed"), Data.Feedback.Count))
-    });
 
     private Border BuildExperienceThemesPanel() => PercentReportPanel("Experience by category", "Average rating from each collected feedback theme", Data.Feedback
         .GroupBy(x => x.Category)
@@ -748,41 +425,6 @@ public partial class MainWindow
         var border = Panel(panel);
         border.Margin = new Thickness(0, 0, 0, 16);
         return border;
-    }
-
-    private Border BuildManagementBrief(int openInquiries, int openExperience, double average)
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Management brief", "The current records point to these priorities"));
-        var topInquiry = Data.Inquiries.GroupBy(x => x.Category).OrderByDescending(x => x.Count()).FirstOrDefault();
-        var lowestTheme = Data.Feedback.GroupBy(x => x.Category).OrderBy(x => x.Average(item => item.Rating)).FirstOrDefault();
-        var upcoming = Data.Appointments.Count(x => x.Date >= DateTime.Today && x.Status != "Completed");
-        panel.Children.Add(InfoRow("Operations", "Upcoming visit pipeline", $"{upcoming} appointment{(upcoming == 1 ? "" : "s")} remain on the current schedule.", upcoming > 0 ? "Monitor" : "Clear"));
-        panel.Children.Add(InfoRow("CRM", topInquiry is null ? "No inquiry pattern yet" : $"Top inquiry theme: {topInquiry.Key}", $"{openInquiries} open conversation{(openInquiries == 1 ? "" : "s")} require follow-through.", openInquiries > 0 ? "Review" : "Clear"));
-        panel.Children.Add(InfoRow("Experience", lowestTheme is null ? "No experience pattern yet" : $"Lowest-rated theme: {lowestTheme.Key}", $"Average satisfaction is {average:0.0}/5 with {openExperience} open experience case{(openExperience == 1 ? "" : "s")}.", openExperience > 0 ? "Action" : "Stable"));
-        var border = Panel(panel);
-        border.Margin = new Thickness(0, 0, 0, 18);
-        return border;
-    }
-
-    private Border BuildCampaignDecisionPanel()
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Campaign performance", "Recorded reach, claims, and conversion by promotional offer"));
-        foreach (var promotion in Data.Promotions.OrderByDescending(x => x.Claims))
-            panel.Children.Add(InfoRow(promotion.Code, promotion.Name, $"{promotion.Audience} · {promotion.Reach} reached · {promotion.Claims} claims · {promotion.Conversion}% conversion", promotion.Status));
-        var border = Panel(panel);
-        border.Margin = new Thickness(0, 0, 0, 16);
-        return border;
-    }
-
-    private Border BuildExperienceSignalsPanel()
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Experience signals", "What needs manager attention"));
-        foreach (var item in Data.Feedback.Where(x => x.Status is "Open" or "Escalated")) panel.Children.Add(InfoRow(item.Priority, $"{item.Category} · {item.ClientName}", item.Comment, item.Status));
-        if (!Data.Feedback.Any(x => x.Status is "Open" or "Escalated")) panel.Children.Add(Text("No open feedback.", 11, Brush("MutedBrush")));
-        var border = Panel(panel); border.Margin = new Thickness(0, 0, 0, 16); return border;
     }
 
     private static StackPanel VerticalPage() => new();

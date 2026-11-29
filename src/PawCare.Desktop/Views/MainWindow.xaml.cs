@@ -59,63 +59,66 @@ public partial class MainWindow : Window
             [
                 new NavEntry("dashboard", "Dashboard", "dashboard", "OVERVIEW"),
                 new NavEntry("clients", "Client profiles", "clients", "CLIENT CARE"),
-                new NavEntry("appointments", "Appointments", "calendar"),
+                new NavEntry("appointments", "Appointments", "calendar", "CLIENT CARE"),
                 new NavEntry("inquiries", "Inquiries", "message", "COMMUNICATIONS"),
-                new NavEntry("feedback-intake", "Complaints & feedback", "feedback"),
+                new NavEntry("feedback-intake", "Complaints & feedback", "feedback", "COMMUNICATIONS"),
                 new NavEntry("reminders", "Reminders & follow-ups", "reminder", "ENGAGEMENT"),
-                new NavEntry("promotions", "Promotional offers", "promotion")
+                new NavEntry("promotions", "Promotional offers", "promotion", "ENGAGEMENT")
             ],
             UserRole.Manager =>
             [
-                new NavEntry("dashboard", "Dashboard", "dashboard", "WORKSPACE"),
+                new NavEntry("dashboard", "Dashboard", "dashboard", "OVERVIEW"),
                 new NavEntry("clients", "Client & patient directory", "clients", "OPERATIONS"),
-                new NavEntry("appointments", "Customer appointments", "calendar"),
+                new NavEntry("appointments", "Customer appointments", "calendar", "OPERATIONS"),
                 new NavEntry("inquiries", "Inquiry follow-ups", "message", "CLIENT EXPERIENCE"),
-                new NavEntry("feedback", "Feedback & escalations", "feedback"),
-                new NavEntry("satisfaction", "Client satisfaction", "heart"),
+                new NavEntry("feedback", "Feedback & escalations", "feedback", "CLIENT EXPERIENCE"),
+                new NavEntry("satisfaction", "Client satisfaction", "heart", "CLIENT EXPERIENCE"),
                 new NavEntry("reports", "Business intelligence", "reports", "INSIGHTS")
             ],
             UserRole.Veterinarian =>
             [
-                new NavEntry("dashboard", "Clinical dashboard", "dashboard", "WORKSPACE"),
+                new NavEntry("dashboard", "Clinical dashboard", "dashboard", "OVERVIEW"),
                 new NavEntry("clients", "Patient directory", "clients", "PATIENT CARE"),
                 new NavEntry("appointments", "Assigned visits", "calendar", "CLINICAL CARE"),
-                new NavEntry("consultations", "Consultations & treatment", "medical"),
-                new NavEntry("medical-records", "Medical records", "records"),
+                new NavEntry("consultations", "Consultations & treatment", "medical", "CLINICAL CARE"),
+                new NavEntry("medical-records", "Medical records", "records", "CLINICAL CARE"),
                 new NavEntry("inventory", "Stocks management", "inventory", "RESOURCES")
             ],
             UserRole.Admin =>
             [
                 new NavEntry("dashboard", "Branch dashboard", "dashboard", "OVERVIEW"),
                 new NavEntry("staff", "Staff & roles", "staff", "ACCESS CONTROL"),
-                new NavEntry("branches", "Branches", "organization"),
+                new NavEntry("branches", "Branches", "organization", "ACCESS CONTROL"),
                 new NavEntry("clients", "Client profiles", "clients", "OPERATIONS"),
-                new NavEntry("appointments", "Appointments", "calendar"),
-                new NavEntry("inventory", "Inventory", "inventory"),
+                new NavEntry("appointments", "Appointments", "calendar", "OPERATIONS"),
+                new NavEntry("inventory", "Inventory", "inventory", "OPERATIONS"),
                 new NavEntry("promotions", "Promotions", "promotion", "COMMUNICATIONS"),
-                new NavEntry("inquiries", "Inquiries", "message"),
-                new NavEntry("feedback", "Complaints & feedback", "feedback"),
-                new NavEntry("satisfaction", "Client satisfaction", "heart"),
+                new NavEntry("inquiries", "Inquiries", "message", "COMMUNICATIONS"),
+                new NavEntry("feedback", "Complaints & feedback", "feedback", "COMMUNICATIONS"),
+                new NavEntry("satisfaction", "Client satisfaction", "heart", "COMMUNICATIONS"),
                 new NavEntry("reports", "Business intelligence", "reports", "GOVERNANCE"),
-                new NavEntry("audit", "Audit logs", "audit"),
-                new NavEntry("sync", "Sync & backup", "sync")
+                new NavEntry("audit", "Audit logs", "audit", "GOVERNANCE"),
+                new NavEntry("sync", "Sync & backup", "sync", "GOVERNANCE")
             ],
             _ =>
             [
                 new NavEntry("dashboard", "Platform dashboard", "dashboard", "OVERVIEW"),
                 new NavEntry("organizations", "Organizations", "organization", "TENANT CONTROL"),
-                new NavEntry("branches", "Tenant branches", "organization"),
-                new NavEntry("subscriptions", "Subscriptions", "reports"),
-                new NavEntry("servers", "Server settings", "sync"),
-                new NavEntry("branch-admins", "Branch administrators", "staff"),
+                new NavEntry("branches", "Tenant branches", "organization", "TENANT CONTROL"),
+                new NavEntry("subscriptions", "Subscriptions", "reports", "TENANT CONTROL"),
+                new NavEntry("servers", "Server settings", "sync", "TENANT CONTROL"),
+                new NavEntry("branch-admins", "Branch administrators", "staff", "TENANT CONTROL"),
                 new NavEntry("audit", "Master audit logs", "audit", "GOVERNANCE"),
-                new NavEntry("sync", "Sync & backup", "sync")
+                new NavEntry("sync", "Sync & backup", "sync", "GOVERNANCE")
             ]
         };
 
+        string? lastSection = null;
         foreach (var entry in entries.Where(x => PageIncluded(x.Page)))
         {
-            if (!string.IsNullOrWhiteSpace(entry.Section))
+            if (!string.IsNullOrWhiteSpace(entry.Section) && entry.Section != lastSection)
+            {
+                lastSection = entry.Section;
                 NavigationStack.Children.Add(new TextBlock
                 {
                     Text = entry.Section,
@@ -124,6 +127,7 @@ public partial class MainWindow : Window
                     FontWeight = FontWeights.SemiBold,
                     Margin = new Thickness(12, NavigationStack.Children.Count == 0 ? 0 : 17, 0, 7)
                 });
+            }
 
             var content = new Grid();
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(27) });
@@ -219,7 +223,7 @@ public partial class MainWindow : Window
             "inquiries" => ("CLIENT CARE", "Inquiries"),
             "feedback-intake" => ("CLIENT CARE", "Complaints & feedback"),
             "reminders" => ("CLIENT CARE", "Reminders & follow-ups"),
-            "promotions" => ("ENGAGEMENT", "Promotional offers"),
+            "promotions" => _session.Role == UserRole.Admin ? ("COMMUNICATIONS", "Promotions & approvals") : ("ENGAGEMENT", "Promotional offers"),
             "satisfaction" => ("EXPERIENCE", "Client satisfaction"),
             "feedback" => ("EXPERIENCE", "Feedback & escalations"),
             "reports" => ("INSIGHTS", "Reports"),
@@ -328,10 +332,10 @@ public partial class MainWindow : Window
             Navigate("inquiries");
         else if ((_navigationButtons.ContainsKey("feedback-intake") || _navigationButtons.ContainsKey("feedback")) && Data.Feedback.Any(x => Contains(x.ClientName, term) || Contains(x.PetName, term) || Contains(x.Comment, term)))
             Navigate(_navigationButtons.ContainsKey("feedback") ? "feedback" : "feedback-intake");
-        else if (_session.Role == UserRole.Receptionist && Data.Reminders.Any(x => Contains(x.ClientName, term) || Contains(x.PetName, term) || Contains(x.Type, term)))
-            Navigate("reminders");
-        else if (_session.Role == UserRole.Receptionist && Data.Promotions.Any(x => Contains(x.Name, term) || Contains(x.Code, term) || Contains(x.Audience, term)))
-            Navigate("promotions");
+        else if (_navigationButtons.ContainsKey("reminders") && Data.Reminders.FirstOrDefault(x => Contains(x.ClientName, term) || Contains(x.PetName, term) || Contains(x.Type, term) || Contains(x.Message, term)) is { } matchedReminder)
+            NavigateReminders("All", matchedReminder.Id);
+        else if (_navigationButtons.ContainsKey("promotions") && Data.Promotions.FirstOrDefault(x => Contains(x.Name, term) || Contains(x.Code, term) || Contains(x.Audience, term)) is { } matchedPromotion)
+            NavigatePromotions("All", matchedPromotion.Id);
         else
             MessageBox.Show(this, $"No records matched “{term}”. Try a client, patient, service, inquiry, reminder, or offer name.", "Search PawCare", MessageBoxButton.OK, MessageBoxImage.Information);
     }

@@ -28,7 +28,12 @@ public sealed record BusinessIntelligenceChart(
     int SampleSize,
     string Finding,
     string RecommendedAction,
-    string Source);
+    string Source,
+    string DecisionRationale = "",
+    string DecisionOwner = "Manager & Admin/Owner",
+    string DecisionThreshold = "",
+    string Formula = "",
+    double? BenchmarkTarget = null);
 
 public enum BusinessKpiStatus
 {
@@ -93,12 +98,12 @@ public static class BusinessIntelligenceService
             contactedClients = Math.Min(totalReach, consentedClients.Count);
         var coverage = Percentage(contactedClients, consentedClients.Count);
         var approvals = data.Promotions
-            .Where(x => x.SubmittedUtc.HasValue && x.ApprovedUtc.HasValue && x.ApprovedUtc >= x.SubmittedUtc)
+            .Where(x => x.Approval == "Approved" && x.SubmittedUtc.HasValue && x.ApprovedUtc.HasValue && x.ApprovedUtc >= x.SubmittedUtc)
             .Select(x => (x.ApprovedUtc!.Value - x.SubmittedUtc!.Value).TotalHours)
             .ToArray();
         var approvalHours = approvals.Length == 0 ? 0 : approvals.Average();
         var satisfaction = data.Feedback.Count == 0 ? 0 : data.Feedback.Average(x => x.Rating);
-        var active = data.Promotions.Count(x => x.Approval == "Approved" && x.Status == "Active" && x.StartDate.Date <= today && x.EndDate.Date >= today);
+        var active = data.Promotions.Count(x => PromotionWorkflowService.CanDeliver(x, today));
 
         return
         [
@@ -169,7 +174,11 @@ public static class BusinessIntelligenceService
                 : $"The week of {peak.Label} carries the peak load at {peak.PrimaryValue:0} booked visits.",
             peak.PrimaryValue == 0 ? "Begin recording appointment dates to establish a capacity baseline."
                 : $"Review front-desk and clinical coverage before the week of {peak.Label}; compare staffing with the {peak.PrimaryValue:0}-visit load.",
-            "Appointments.Date and Appointments.Status");
+            "Appointments.Date and Appointments.Status",
+            "Forecasts short-term clinic load so leadership can adjust veterinarian schedules and prevent wait-time complaints before peak weeks arrive.",
+            "Manager & Admin/Owner",
+            "Act when any upcoming week exceeds average weekly load by 25% or more.",
+            "Weekly count of appointments where Status != Cancelled across a 9-week window.");
     }
 
     private static BusinessIntelligenceChart AppointmentPipeline(ClinicData data)
@@ -191,7 +200,11 @@ public static class BusinessIntelligenceService
                 : $"Completed visits represent {completionRate:0}% of all records; {cancelled} {(cancelled == 1 ? "visit is" : "visits are")} cancelled.",
             total == 0 ? "Record appointment status changes so the team can measure throughput."
                 : "Prioritize Pending and Scheduled records for confirmation, then investigate cancellation reasons outside this report when the count rises.",
-            "Appointments.Status");
+            "Appointments.Status",
+            "Exposes front-desk confirmation bottlenecks and cancellation leakage so scheduled visits convert into completed clinical care.",
+            "Manager",
+            "Act if completion rate < 75% or Pending/Cancelled visits exceed 20% of total bookings.",
+            "Count of appointments grouped by Status (Scheduled, Confirmed, Checked in, Pending, Completed, Cancelled).");
     }
 
     private static BusinessIntelligenceChart ServiceDemand(ClinicData data)
@@ -212,7 +225,11 @@ public static class BusinessIntelligenceService
                 : $"{leader.Label} leads demand with {leader.PrimaryValue:0} bookings, or {share:0}% of appointment volume.",
             leader is null ? "Capture a service on every appointment to make demand planning possible."
                 : $"Protect capacity and supplies for {leader.Label}; use the remaining service mix to balance veterinarian schedules.",
-            "Appointments.Service");
+            "Appointments.Service",
+            "Identifies core revenue- and visit-driving clinical services so room allocation, veterinarian time, and supplies match real client demand.",
+            "Manager & Admin/Owner",
+            "Act when top two services exceed 60% of volume (protect capacity) or preventive services trail wellness targets.",
+            "Appointment count grouped by Service, ranked descending (top 6).");
     }
 
     private static BusinessIntelligenceChart InquiryBacklog(ClinicData data)
@@ -238,7 +255,11 @@ public static class BusinessIntelligenceService
                 : $"{risk.Label} has the largest visible backlog at {risk.PrimaryValue:0} open inquiries; the displayed categories contain {totalOpen:0} open items.",
             risk is null ? "Classify inquiries consistently to establish a service-demand baseline."
                 : $"Assign ownership and a response date to the oldest {risk.Label.ToLowerInvariant()} inquiries first.",
-            "Inquiries.Category and Inquiries.Status");
+            "Inquiries.Category and Inquiries.Status",
+            "Prevents unanswered client leads and post-visit questions from slipping through the cracks by exposing where unresolved inquiry debt is building.",
+            "Manager",
+            "Act when any category has > 3 open inquiries or total open inquiries exceed 10.",
+            "Open = Inquiries not Resolved/Closed; Resolved = Inquiries marked Resolved/Closed, grouped by Category.");
     }
 
     private static BusinessIntelligenceChart ChannelEffectiveness(ClinicData data)
@@ -263,7 +284,12 @@ public static class BusinessIntelligenceService
                 : $"{best.Label} currently has the highest recorded resolution rate at {best.PrimaryValue:0}% ({best.Detail}).",
             best is null ? "Capture both inquiry channel and final status for every client contact."
                 : $"Review the response practice used for {best.Label} and adapt it to lower-performing channels without assuming channel alone caused the result.",
-            "Inquiries.Channel and Inquiries.Status");
+            "Inquiries.Channel and Inquiries.Status",
+            "Highlights slow or neglected intake channels (Phone, Website, Messenger, Walk-in) so front-desk response standards stay consistent everywhere.",
+            "Manager",
+            "Act when any active intake channel falls below the 80% resolution benchmark.",
+            "Resolution rate = (Resolved + Closed inquiries / Total inquiries in channel) x 100.",
+            80);
     }
 
     private static BusinessIntelligenceChart CampaignReachAndClaims(ClinicData data)
@@ -274,20 +300,25 @@ public static class BusinessIntelligenceService
             .ThenBy(x => x.Name)
             .Take(6)
             .Select(x => new BusinessIntelligencePoint(x.Name, Math.Max(0, x.Reach - x.Claims), x.Claims,
-                $"{x.Reach} reached · {x.Claims} verified claims · {x.Status}"))
+                $"{x.Reach} reached · {x.Claims} verified claims · {Percentage(x.Claims, x.Reach):0.0}% conversion · {x.Status}"))
             .ToArray();
         var totalReach = data.Promotions.Sum(x => x.Reach);
         var totalClaims = data.Promotions.Sum(x => x.Claims);
+        var portfolioRate = Percentage(totalClaims, totalReach);
         return new BusinessIntelligenceChart(
             "Campaign reach and claims",
-            "Delivered reach split into unclaimed reach and verified claims",
-            "How much recorded campaign reach has progressed to a verified claim?",
+            "Delivered reach split into unclaimed reach and verified claims (proportional to volume)",
+            "How much recorded campaign reach has progressed to a verified clinic claim?",
             "Unclaimed reach", "Verified claims", "clients", BusinessChartType.StackedHorizontal, points, data.Promotions.Count,
             totalReach == 0 ? "No campaign delivery has been recorded yet."
-                : $"The promotion portfolio has reached {totalReach:N0} clients and produced {totalClaims:N0} verified claims.",
+                : $"The promotion portfolio has reached {totalReach:N0} clients and produced {totalClaims:N0} verified claims ({portfolioRate:0.0}% overall claim rate).",
             totalReach == 0 ? "Prepare a consented audience and record each delivery before judging campaign performance."
-                : "Review campaigns with high unclaimed reach first; test the offer, audience, and call to action before expanding delivery.",
-            "Promotions.Reach, Promotions.Claims and Promotions.Status");
+                : "Review campaigns with high unclaimed reach first; refine the offer value, audience fit, or follow-up reminder before expanding delivery.",
+            "Promotions.Reach, Promotions.Claims and Promotions.Status",
+            "Measures funnel scale and leakage per campaign so leadership does not confuse high message volume with real clinic visits and redemptions.",
+            "Manager & Admin/Owner",
+            "Act when a delivered campaign has > 90% unclaimed reach (conversion < 10%) or high reach with zero claims.",
+            "Unclaimed reach = Reach - Claims; Verified claims = Claims (bar length scaled to total Reach).");
     }
 
     private static BusinessIntelligenceChart CampaignApprovalPipeline(ClinicData data)
@@ -297,16 +328,21 @@ public static class BusinessIntelligenceService
             data.Promotions.Count(x => string.Equals(x.Approval, stage, StringComparison.OrdinalIgnoreCase)),
             Detail: $"Campaigns with {stage.ToLowerInvariant()} approval state")).ToArray();
         var waiting = data.Promotions.Count(x => x.Approval == "Needs review");
+        var rejected = data.Promotions.Count(x => x.Approval == "Rejected");
         return new BusinessIntelligenceChart(
             "Campaign approval pipeline",
-            "Current campaign count by approval decision",
-            "Where are promotional campaigns waiting in the governance workflow?",
+            "Current campaign count by governance approval state",
+            "Where are promotional campaigns waiting in the administrator approval workflow?",
             "Campaigns", "", "records", BusinessChartType.Column, points, data.Promotions.Count,
             data.Promotions.Count == 0 ? "No campaign approval records are available."
-                : $"{waiting} campaign{(waiting == 1 ? " is" : "s are")} waiting for an administrator decision.",
+                : $"{waiting} campaign{(waiting == 1 ? " is" : "s are")} waiting for administrator review; {rejected} {(rejected == 1 ? "requires" : "require")} front-desk revision.",
             waiting == 0 ? "Keep the approval record complete before every campaign launch."
-                : "Review the oldest submitted campaign first and record either approval or a clear change request.",
-            "Promotions.Approval");
+                : "Review the oldest submitted campaign first within 24 hours and record either approval or a specific change request.",
+            "Promotions.Approval, Promotions.SubmittedUtc and Promotions.ApprovedUtc",
+            "Enforces pre-launch compliance governance and surfaces approval bottlenecks before seasonal promotional windows expire.",
+            "Admin/Owner",
+            "Act when any campaign waits > 24 hours in Needs review or when Rejected drafts remain unrevised.",
+            "Count of Promotions grouped by Approval stage (Draft, Needs review, Approved, Rejected).");
     }
 
     private static BusinessIntelligenceChart AudiencePerformance(ClinicData data)
@@ -321,20 +357,25 @@ public static class BusinessIntelligenceService
                     $"{reach} reached · {claims} claims · {Percentage(claims, reach):0.0}% conversion");
             })
             .OrderByDescending(x => x.SecondaryValue)
+            .ThenByDescending(x => x.PrimaryValue)
             .ThenBy(x => x.Label)
             .Take(6)
             .ToArray();
         var leader = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Audience segment performance",
-            "Reach and verified claims grouped by campaign audience",
+            "Reach and verified claims grouped by consented pet-owner segment",
             "Which consented audience segments are producing the most verified claims?",
             "Unclaimed reach", "Verified claims", "clients", BusinessChartType.StackedHorizontal, points, data.Promotions.Count,
             leader is null ? "No audience performance is available yet."
-                : $"{leader.Label} has the highest recorded claim volume at {leader.SecondaryValue:0} claims ({leader.Detail}).",
+                : $"{leader.Label} leads recorded claim volume at {leader.SecondaryValue:0} verified claims ({leader.Detail}).",
             leader is null ? "Assign a defined audience to each campaign and record delivery results."
-                : $"Use {leader.Label} as a benchmark, but compare offer and channel before attributing the result to audience alone.",
-            "Promotions.Audience, Promotions.Reach and Promotions.Claims");
+                : $"Prioritize targeted offers for {leader.Label}, and test tailored recall messaging for segments with lower claim share.",
+            "Promotions.Audience, Promotions.Reach and Promotions.Claims",
+            "Validates targeting precision across consented client cohorts so the clinic avoids over-messaging unresponsive segments and respects opt-in fatigue.",
+            "Manager & Admin/Owner",
+            "Act when a targeted segment converts below 10% after reaching >= 25 clients or lags the top segment by > 5 percentage points.",
+            "Per Audience: Unclaimed = Sum(Reach) - Sum(Claims); Verified = Sum(Claims); Conversion = Sum(Claims)/Sum(Reach) x 100.");
     }
 
     private static BusinessIntelligenceChart CampaignChannelEffectiveness(ClinicData data)
@@ -346,7 +387,7 @@ public static class BusinessIntelligenceService
                 var reach = group.Sum(x => x.Reach);
                 var claims = group.Sum(x => x.Claims);
                 return new BusinessIntelligencePoint(group.Key, Percentage(claims, reach),
-                    Detail: $"{claims} claims from {reach} reached across {group.Count()} campaigns");
+                    Detail: $"{claims} claims from {reach} reached across {group.Count()} campaign{(group.Count() == 1 ? "" : "s")}");
             })
             .OrderByDescending(x => x.PrimaryValue)
             .ThenBy(x => x.Label)
@@ -354,14 +395,19 @@ public static class BusinessIntelligenceService
         var leader = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Campaign channel effectiveness",
-            "Portfolio conversion rate by campaign delivery channel",
-            "Which delivery channels convert recorded reach into verified claims?",
+            "Portfolio claim conversion rate by delivery channel (target >= 10%)",
+            "Which delivery channels convert recorded reach into verified clinic claims?",
             "Claim rate", "", "%", BusinessChartType.HorizontalBar, points, data.Promotions.Count,
             leader is null ? "No campaign channel performance is available."
                 : $"{leader.Label} has the highest recorded claim rate at {leader.PrimaryValue:0.0}% ({leader.Detail}).",
             leader is null ? "Record a channel, reached count, and claims for every campaign."
-                : $"Compare a similar offer and audience on another channel before making {leader.Label} the default.",
-            "Promotions.Channel, Promotions.Reach and Promotions.Claims");
+                : $"Allocate primary outreach to {leader.Label} and audit copy or timing on any channel below the 10% benchmark.",
+            "Promotions.Channel, Promotions.Reach and Promotions.Claims",
+            "Guides outreach channel selection (SMS, Email, or SMS + Email) using verified redemption rates instead of guesswork or staff preference.",
+            "Manager & Admin/Owner",
+            "Act when any active delivery channel falls below the 10% claim conversion target.",
+            "Channel claim rate = (Sum(Claims) / Sum(Reach)) x 100 grouped by Promotions.Channel.",
+            10);
     }
 
     private static BusinessIntelligenceChart CampaignConversion(ClinicData data)
@@ -369,20 +415,26 @@ public static class BusinessIntelligenceService
         var points = data.Promotions
             .Where(x => x.Reach > 0 || x.Claims > 0)
             .Select(x => new BusinessIntelligencePoint(x.Name, x.Reach == 0 ? 0 : x.Claims / (double)x.Reach * 100,
-                Detail: $"{x.Claims} claims from {x.Reach} reached · {x.Approval}"))
+                Detail: $"{x.Claims} claims from {x.Reach} reached · {x.OfferValue} · {x.Channel}"))
             .OrderByDescending(x => x.PrimaryValue).ThenBy(x => x.Label)
             .Take(6).ToArray();
         var leader = points.FirstOrDefault();
+        var belowTarget = points.Count(x => x.PrimaryValue < 10);
         return new BusinessIntelligenceChart(
             "Campaign conversion",
-            "Claim rate for up to six promotional offers with recorded reach",
-            "Which campaigns turn client reach into recorded claims most effectively?",
+            "Claim conversion rate (%) ranked by offer against the 10% efficiency benchmark",
+            "Which individual offers turn client reach into verified claims most efficiently?",
             "Claim rate", "", "%", BusinessChartType.HorizontalBar, points, data.Promotions.Count,
             leader is null ? "No promotion has both reach tracking and a measurable campaign result yet."
-                : $"{leader.Label} leads recorded conversion at {leader.PrimaryValue:0.0}% ({leader.Detail}).",
+                : $"{leader.Label} leads offer efficiency at {leader.PrimaryValue:0.0}% ({leader.Detail}); {belowTarget} delivered offer{(belowTarget == 1 ? " is" : "s are")} below the 10% target.",
             leader is null ? "Record audience reach and claims for each approved promotion before comparing performance."
-                : $"Use {leader.Label} as a test benchmark, then compare audience, offer, and channel before increasing campaign spend or reach.",
-            "Promotions.Reach, Promotions.Claims and Promotions.Approval");
+                : $"Replicate {leader.Label}'s offer structure and revise any campaign below 10% before repeating it.",
+            "Promotions.Reach, Promotions.Claims, Promotions.OfferValue and Promotions.Approval",
+            "Ranks offer efficiency independent of audience size (complementing Graph 1's raw volume) so small high-converting offers are identified and scaled.",
+            "Manager & Admin/Owner",
+            "Act when an active or completed offer scores below the 10% conversion benchmark.",
+            "Offer conversion rate = (Campaign Claims / Campaign Reach) x 100 for campaigns with Reach > 0.",
+            10);
     }
 
     private static BusinessIntelligenceChart ClientExperience(ClinicData data)
@@ -394,21 +446,26 @@ public static class BusinessIntelligenceService
                 var average = group.Average(x => x.Rating);
                 var open = group.Count(x => x.Status is "Open" or "Escalated");
                 return new BusinessIntelligencePoint(group.Key, average / 5d * 100,
-                    Detail: $"{average:0.0}/5 average · {group.Count()} cases · {open} open");
+                    Detail: $"{average:0.0}/5 average · {group.Count()} case{(group.Count() == 1 ? "" : "s")} · {open} open");
             })
             .OrderBy(x => x.PrimaryValue).ThenBy(x => x.Label)
             .Take(6).ToArray();
         var weakest = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Client experience by category",
-            "Average feedback score normalized to a 100-point scale",
-            "Which experience themes need the earliest operational improvement?",
+            "Average feedback score normalized to a 100-point scale (target >= 80% / 4.0★)",
+            "Which service themes create churn risk and need immediate operational fixes?",
             "Experience score", "", "%", BusinessChartType.HorizontalBar, points, data.Feedback.Count,
             weakest is null ? "No client experience ratings are available."
                 : $"{weakest.Label} is the lowest-scoring recorded theme at {weakest.PrimaryValue:0}% ({weakest.Detail}).",
             weakest is null ? "Collect structured feedback after completed visits to establish an experience baseline."
-                : $"Review open {weakest.Label.ToLowerInvariant()} cases, identify the repeated service issue, and assign one measurable improvement owner.",
-            "Feedback.Category, Feedback.Rating and Feedback.Status");
+                : $"Review open {weakest.Label.ToLowerInvariant()} cases first, resolve the recurring friction, and follow up before sending new offers.",
+            "Feedback.Category, Feedback.Rating and Feedback.Status",
+            "Acts as a retention guardrail: promotional outreach cannot sustain growth if service friction (e.g., billing or wait time) causes client churn.",
+            "Manager & Admin/Owner",
+            "Act immediately whenever any service category drops below 80% (4.0/5 average) or carries open escalations.",
+            "Experience score = (Average Rating in Category / 5.0) x 100, sorted lowest-first to surface risk.",
+            80);
     }
 
     private static bool IsClosed(string status) => status is "Resolved" or "Closed";

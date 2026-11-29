@@ -63,6 +63,8 @@ public static class ClientEmailService
 
             Warm regards,
             PawCare Clinic Management System
+
+            If you prefer not to receive promotional offers, reply to this email or let our front desk know and we will update your communication preferences.
             """;
         return new ClientEmailDraft(client.Email.Trim(), subject, body);
     }
@@ -70,7 +72,7 @@ public static class ClientEmailService
     public static ClientEmailDraft PromotionCampaign(PromotionRecord promotion)
     {
         var subject = $"PawCare offer: {promotion.Name} — {promotion.OfferValue}";
-        var body = $"Hello,\n\n{promotion.Name}\nOffer: {promotion.OfferValue}\nCode: {promotion.Code}\nAvailable: {promotion.StartDate:MMMM d, yyyy} to {promotion.EndDate:MMMM d, yyyy}\n\n{promotion.Goal}\n\nPlease contact PawCare Clinic for eligibility and booking.\n\nPawCare Clinic";
+        var body = $"Hello,\n\n{promotion.Name}\nOffer: {promotion.OfferValue}\nCode: {promotion.Code}\nAvailable: {promotion.StartDate:MMMM d, yyyy} to {promotion.EndDate:MMMM d, yyyy}\n\n{promotion.Goal}\n\nPlease contact PawCare Clinic for eligibility and booking.\n\nPawCare Clinic\n\nIf you prefer not to receive promotional offers, reply to this email or let our front desk know.";
         return new ClientEmailDraft("", subject, body);
     }
 
@@ -78,6 +80,33 @@ public static class ClientEmailService
     {
         var code = string.IsNullOrWhiteSpace(promotion.Code) ? string.Empty : $" Use code {promotion.Code}.";
         return $"PawCare: {promotion.Name} — {promotion.OfferValue}.{code} Valid {promotion.StartDate:MMM d}–{promotion.EndDate:MMM d, yyyy}. Contact the clinic for eligibility and booking.";
+    }
+
+    public static ClientEmailDraft FeedbackAcknowledgement(ClientRecord client, FeedbackRecord feedback)
+    {
+        RequireEmail(client);
+        if (!feedback.ConsentToFollowUp)
+            throw new InvalidOperationException("The client has not consented to follow-up for this case.");
+
+        var followUpLine = feedback.FollowUpDate.HasValue
+            ? $"Scheduled follow-up date: {feedback.FollowUpDate.Value:MMMM d, yyyy}\n"
+            : string.Empty;
+        var subject = $"We received your PawCare {feedback.CaseType.ToLowerInvariant()} ({feedback.Id}) for {feedback.PetName}";
+        var body = $"""
+            Hello {client.ClientName},
+
+            Thank you for sharing your {feedback.CaseType.ToLowerInvariant()} with PawCare Clinic regarding {feedback.PetName}. We have logged your case and assigned it for follow-through.
+
+            Reference ID: {feedback.Id}
+            Category: {feedback.Category}
+            Status: {feedback.Status}
+            {followUpLine}
+            Our team will keep you updated as we review your case. You may reply directly to this email if you have any additional details to share.
+
+            Warm regards,
+            PawCare Clinic Management System
+            """;
+        return new ClientEmailDraft(client.Email.Trim(), subject, body);
     }
 
     public static ClientEmailDraft FeedbackFollowUp(ClientRecord client, FeedbackRecord feedback)

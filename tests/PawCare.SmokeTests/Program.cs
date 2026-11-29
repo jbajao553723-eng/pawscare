@@ -79,11 +79,12 @@ try
     var promotionalCharts = BusinessIntelligenceService.Build(storeA.Data, true, DateTime.Today);
     var operationalKpis = BusinessIntelligenceService.BuildKpis(storeA.Data, false, DateTime.Today);
     var promotionalKpis = BusinessIntelligenceService.BuildKpis(storeA.Data, true, DateTime.Today);
-    Assert(mainCharts.Count == 6 && mainCharts.Select(x => x.Title).Distinct().Count() == 6 && mainCharts.All(x => !string.IsNullOrWhiteSpace(x.Finding) && !string.IsNullOrWhiteSpace(x.RecommendedAction)),
-        "Main Transaction BI produces six decision-ready graphs");
+    Assert(mainCharts.Count == 6 && mainCharts.Select(x => x.Title).Distinct().Count() == 6 && mainCharts.All(x => !string.IsNullOrWhiteSpace(x.Finding) && !string.IsNullOrWhiteSpace(x.RecommendedAction) && !string.IsNullOrWhiteSpace(x.DecisionRationale) && !string.IsNullOrWhiteSpace(x.DecisionThreshold) && !string.IsNullOrWhiteSpace(x.Formula)),
+        "Main Transaction BI produces six documented decision-ready graphs");
     Assert(promotionalCharts.Count == 6 && promotionalCharts[^1].Title == "Campaign conversion", "Promotional BI produces six graphs with campaign conversion");
-    Assert(promotionalCharts.Any(x => x.Title == "Campaign reach and claims") && promotionalCharts.All(x => x.Title != "Appointment demand trend"),
-        "Promotional BI uses campaign-specific dashboard evidence");
+    Assert(promotionalCharts.Any(x => x.Title == "Campaign reach and claims") && promotionalCharts.All(x => x.Title != "Appointment demand trend") &&
+        promotionalCharts.All(x => !string.IsNullOrWhiteSpace(x.DecisionRationale) && !string.IsNullOrWhiteSpace(x.DecisionOwner) && !string.IsNullOrWhiteSpace(x.DecisionThreshold) && !string.IsNullOrWhiteSpace(x.Formula)),
+        "Promotional BI uses six documented campaign-specific decision graphs");
     Assert(operationalKpis.Count == 6 && promotionalKpis.Count == 6 && promotionalKpis.Any(x => x.Name == "Campaign conversion") &&
         promotionalKpis.All(x => !string.IsNullOrWhiteSpace(x.TargetDisplay) && !string.IsNullOrWhiteSpace(x.Formula)),
         "BI KPI layer supplies six measured outcomes with targets and formulas");
@@ -110,6 +111,11 @@ try
     var storeB = new ClinicDataStore(tenantBDatabase, "tenant-b", "test", "Tenant B Tester", paths);
     storeB.Load();
     Assert(storeB.Data.Inquiries.All(x => x.Subject != isolatedSubject), "tenant data remains isolated by SQL Server database");
+    Assert(storeB.Data.Appointments.Any(x => x.Veterinarian == "Dr. Noah Lim") && storeB.Data.Consultations.Any(x => x.Veterinarian == "Dr. Noah Lim"),
+        "Tenant B seeds clinical visits and records assigned to Dr. Noah Lim");
+    Assert(storeB.Data.Promotions.Select(x => x.Channel).Distinct().Count() >= 3 &&
+        storeB.Data.Promotions.All(x => PromotionWorkflowService.ValidateForPersistence(x) is null),
+        "Tenant B seeds valid promotional campaigns across SMS, Email, and SMS + Email");
 
     using (var connection = OpenDatabase(paths, tenantADatabase))
     {
@@ -239,6 +245,52 @@ try
     adminPromotion.Approval = "Approved"; adminPromotion.ApprovedBy = adminA.Name; adminPromotion.ApprovedUtc = DateTime.UtcNow;
     adminStore.Save();
     Assert(adminStore.GetAuditLogs().Any(x => x.Action == "Approve promotion" && x.EntityId == promotion.Id), "promotion approval has a named audit event");
+    Assert(adminStore.Data.Promotions.All(x => PromotionWorkflowService.ValidateForPersistence(x) is null), "all seeded and saved promotions satisfy persistence validation");
+
+    adminStore.Data.Promotions.Remove(adminPromotion);
+    AssertThrows<InvalidOperationException>(() => adminStore.Save(), "active campaign cannot be archived before completion");
+    adminStore.Reload();
+    adminPromotion = adminStore.Data.Promotions.Single(x => x.Id == promotion.Id);
+    PromotionWorkflowService.Complete(adminPromotion, DateTime.Now);
+    adminStore.Save();
+    Assert(adminStore.GetAuditLogs().Any(x => x.Action == "Complete promotion" && x.EntityId == promotion.Id), "promotion completion has a named audit event");
+
+    promotionStore.Reload();
+    var receptionistCompleted = promotionStore.Data.Promotions.Single(x => x.Id == promotion.Id);
+    promotionStore.Data.Promotions.Remove(receptionistCompleted);
+    AssertThrows<UnauthorizedAccessException>(() => promotionStore.Save(), "receptionist cannot archive an approved or completed campaign");
+    promotionStore.Reload();
+
+    adminStore.Reload();
+    adminPromotion = adminStore.Data.Promotions.Single(x => x.Id == promotion.Id);
+    adminStore.Data.Promotions.Remove(adminPromotion);
+    adminStore.Save();
+    Assert(adminStore.GetArchivedPromotions().Any(x => x.Id == promotion.Id), "archived promotion remains recoverable");
+    adminStore.Data.Promotions.Add(adminStore.GetArchivedPromotions().Single(x => x.Id == promotion.Id));
+    adminStore.Save();
+    Assert(adminStore.Data.Promotions.Any(x => x.Id == promotion.Id), "archived promotion restores cleanly");
+
+    promotionStore.Reload();
+    var testReminder = new ReminderRecord
+    {
+        Id = promotionStore.NextId("REM", 900, promotionStore.Data.Reminders.Count),
+        ClientId = "CL-1048", ClientName = "Sofia Reyes", PetName = "Milo",
+        Type = "Wellness recall", Channel = "Email", DueDate = DateTime.Today.AddDays(-1),
+        Status = "Pending", Message = "Overdue check-in test."
+    };
+    Assert(testReminder.ScheduleState == "Overdue", "past-due unsent reminder reports Overdue");
+    promotionStore.Data.Reminders.Insert(0, testReminder);
+    promotionStore.Save();
+    promotionStore.Data.Reminders.Remove(testReminder);
+    promotionStore.Save();
+    Assert(promotionStore.GetArchivedReminders().Any(x => x.Id == testReminder.Id), "archived reminder remains recoverable");
+    var restoredReminder = promotionStore.GetArchivedReminders().Single(x => x.Id == testReminder.Id);
+    restoredReminder.Status = "Sent";
+    restoredReminder.SentUtc = DateTime.UtcNow;
+    Assert(restoredReminder.ScheduleState == "Sent", "sent reminder reports Sent state");
+    promotionStore.Data.Reminders.Add(restoredReminder);
+    promotionStore.Save();
+    Assert(promotionStore.Data.Reminders.Any(x => x.Id == testReminder.Id && x.Status == "Sent"), "archived reminder restores cleanly");
 
     master.SaveBranch(adminA, null, "tenant-a", "SOUTH", "South Branch", true);
     var south = master.GetBranches("tenant-a").Single(x => x.Code == "SOUTH");
@@ -365,6 +417,39 @@ static void VerifyPromotionWorkflow()
     Assert(PromotionWorkflowService.ValidateForSubmission(duplicate, [campaign, duplicate], now.Date)?.Contains("already used") == true,
         "duplicate offer codes are rejected");
     Assert(ClientEmailService.PromotionSmsMessage(campaign).Contains("WELL20"), "SMS campaign handoff includes the offer code");
+
+    // Verify rejection -> material revision -> resubmit -> expired scheduled completion -> audience deduplication
+    var revisable = new PromotionRecord
+    {
+        Id = "PRO-REVISE", Name = "Autumn Dental", Code = "DENT10", OfferValue = "10% off",
+        Audience = "All consented clients", Channel = "SMS + Email", StartDate = now.Date.AddDays(1),
+        EndDate = now.Date.AddDays(5), Goal = "Promote dental exams.", Approval = "Draft", Status = "Draft"
+    };
+    PromotionWorkflowService.Submit(revisable, [revisable], "Reception Test", now);
+    PromotionWorkflowService.Reject(revisable, "Admin Test", "Increase offer to 15% off.", now);
+    Assert(revisable.Approval == "Rejected" && PromotionWorkflowService.CanSubmit(revisable, UserRole.Receptionist), "rejected campaign can be revised and resubmitted");
+    revisable.OfferValue = "15% off";
+    PromotionWorkflowService.ResetAfterMaterialEdit(revisable);
+    PromotionWorkflowService.Submit(revisable, [revisable], "Reception Test", now);
+    PromotionWorkflowService.Approve(revisable, [revisable], "Admin Test", now);
+    Assert(revisable.Status == "Scheduled" && !PromotionWorkflowService.CanDeliver(revisable, now.Date), "future approved campaign stays scheduled until start date");
+    PromotionWorkflowService.Complete(revisable, now.AddDays(10));
+    Assert(revisable.Status == "Completed", "expired scheduled campaign can be completed");
+
+    var dedupCampaign = new PromotionRecord
+    {
+        Id = "PRO-DEDUP", Name = "Multi-pet household", Code = "HOUSE10", OfferValue = "10% off",
+        Audience = "All consented clients", Channel = "SMS + Email", StartDate = now.Date,
+        EndDate = now.Date.AddDays(7), Goal = "Avoid duplicate household outreach.", Approval = "Approved",
+        Status = "Active", ApprovedBy = "Admin Test", ApprovedUtc = now.ToUniversalTime(), LaunchedUtc = now.ToUniversalTime()
+    };
+    data.Clients.Add(new ClientRecord { Id = "CL-PROMO-3", ClientName = "Consented Client", PetName = "Biscuit", MarketingConsent = true, Email = "consented@example.com", Phone = "0917-000-0001" });
+    Assert(PromotionWorkflowService.RemainingEmailRecipients(data, dedupCampaign, now.Date).Count == 1, "remaining email recipients deduplicate shared email addresses");
+    Assert(PromotionWorkflowService.RemainingSmsRecipients(data, dedupCampaign, now.Date).Count == 1, "remaining SMS recipients deduplicate normalized phone numbers");
+    PromotionWorkflowService.RecordContactedClients(dedupCampaign, ["CL-PROMO-1"]);
+    Assert(PromotionWorkflowService.RemainingEmailRecipients(data, dedupCampaign, now.Date).Count == 0 &&
+           PromotionWorkflowService.RemainingSmsRecipients(data, dedupCampaign, now.Date).Count == 0,
+        "contacting one pet record suppresses duplicate email and phone outreach to the same household");
 }
 
 static void VerifyClientEmailFlows()
@@ -393,6 +478,29 @@ static void VerifyClientEmailFlows()
     });
     Assert(feedback.Body.Contains("manager review") && feedback.Body.Contains("A manager will call tomorrow."), "manager escalation email draft");
     Assert(ClientEmailService.CreateMailToUri(feedback).AbsoluteUri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase), "default email application link");
+
+    var ack = ClientEmailService.FeedbackAcknowledgement(client, new FeedbackRecord
+    {
+        Id = "FB-900", ClientName = client.ClientName, PetName = client.PetName, CaseType = "Complaint",
+        Category = "Service", Status = "Open", ConsentToFollowUp = true, FollowUpDate = DateTime.Today.AddDays(1)
+    });
+    Assert(ack.Subject.Contains("FB-900") && ack.Body.Contains("Pixel"), "feedback acknowledgement email template");
+
+    var tempSettingsPath = Path.Combine(Path.GetTempPath(), $"pawcare-email-test-{Guid.NewGuid():N}.json");
+    try
+    {
+        var settings = new EmailSettings { Enabled = true, SenderName = "PawCare Test", SenderEmail = "clinic@example.com", SmtpHost = "smtp.gmail.com", SmtpPort = 587 };
+        EmailSettingsStore.Save(settings, "abcd efgh ijkl mnop", tempSettingsPath);
+        var loaded = EmailSettingsStore.Load(tempSettingsPath);
+        Assert(loaded.IsConfigured && !File.ReadAllText(tempSettingsPath).Contains("abcdefghijklmnop", StringComparison.Ordinal),
+            "SMTP app password is stored encrypted with DPAPI");
+        Assert(EmailSettingsStore.GetDecryptedPassword(loaded) == "abcdefghijklmnop",
+            "SMTP app password normalizes spaces and decrypts cleanly");
+    }
+    finally
+    {
+        if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath);
+    }
 }
 
 static void Assert(bool condition, string label)
