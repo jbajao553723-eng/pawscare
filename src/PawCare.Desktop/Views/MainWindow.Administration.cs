@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Media;
 using Microsoft.Data.SqlClient;
 using PawCare.Desktop.Controls;
@@ -12,7 +13,39 @@ namespace PawCare.Desktop.Views;
 
 public partial class MainWindow
 {
-    private UIElement BuildServerSettingsPage()
+    private Border BuildWorkspaceTabStrip(IReadOnlyList<(string Key, string Label)> tabs, string activeKey, Action<string> onSelect)
+    {
+        var strip = new StackPanel { Orientation = Orientation.Horizontal };
+        for (var i = 0; i < tabs.Count; i++)
+        {
+            var tab = tabs[i];
+            var isActive = string.Equals(tab.Key, activeKey, StringComparison.OrdinalIgnoreCase);
+            var btn = new Button
+            {
+                Content = tab.Label,
+                Style = (Style)Application.Current.FindResource("OutlineButton"),
+                MinWidth = 148,
+                Margin = new Thickness(i == 0 ? 0 : 8, 0, 0, 0),
+                Background = isActive ? Brush("GoldBrush") : Brushes.White,
+                BorderBrush = isActive ? Brush("GoldBrush") : Brush("LineBrush"),
+                Foreground = Brush("ForestDarkBrush")
+            };
+            btn.Click += (_, _) => onSelect(tab.Key);
+            strip.Children.Add(btn);
+        }
+        return new Border
+        {
+            Background = Brush("SagePaleBrush"),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(8),
+            Margin = new Thickness(0, 0, 0, 18),
+            Child = strip
+        };
+    }
+
+    private UIElement BuildServerSettingsPage() => BuildServerProfilesContent();
+
+    private UIElement BuildServerProfilesContent()
     {
         var servers = App.Servers.ToArray();
         var table = Table(servers,
@@ -31,6 +64,8 @@ public partial class MainWindow
                 _master = App.OpenMaster(selected);
                 _administrationServer = selected;
                 SidebarRole.Text = $"{_session.Title} · {_administrationServer.Name}";
+                _syncTenantId = null;
+                _syncBranchId = null;
                 Navigate("dashboard");
             }
             catch (Exception exception) when (exception is SqlException or InvalidOperationException or UnauthorizedAccessException or IOException)
@@ -39,17 +74,17 @@ public partial class MainWindow
             }
         }
         table.MouseDoubleClick += (_, _) => SwitchServer();
-        var root = VerticalPage();
-        root.Children.Add(PageHeader("Server settings",
-            $"Subscription and organization administration currently targets {_administrationServer.Name}.",
+        var panel = new StackPanel();
+        panel.Children.Add(PageHeader("SQL server profiles",
+            $"Active target: {_administrationServer.Name} ({_administrationServer.Instance}). Switch profiles to manage another master database.",
             ActionButton("Open selected server", (_, _) => SwitchServer())));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
+        panel.Children.Add(Panel(table, new Thickness(0)));
+        return panel;
     }
 
     private UIElement BuildStaffPage()
     {
-        var accounts = _master.GetStaff(_session.TenantId).Where(x => x.Role != UserRole.Admin && x.Role != UserRole.SuperAdmin).ToArray();
+        var accounts = _administrationController.GetBranchStaff(_session.TenantId);
         var table = Table(accounts,
             Column("USERNAME", nameof(StaffAccountRecord.Username), 150), Column("STAFF MEMBER", nameof(StaffAccountRecord.FullName), 210),
             Column("ROLE", nameof(StaffAccountRecord.RoleLabel), 150), Column("ORGANIZATION", nameof(StaffAccountRecord.TenantName), 220),
@@ -61,7 +96,7 @@ public partial class MainWindow
             ActionButton("Toggle access", (_, _) => { if (table.SelectedItem is StaffAccountRecord record) ToggleAccount(record); else ShowSelectionRequired("staff account"); }, false),
             ActionButton("＋ Add staff", (_, _) => OpenStaffDialog())));
         root.Children.Add(Metrics(
-            MetricCard("staff", accounts.Length.ToString(), "Branch staff", "All roles", Brush("SageSoftBrush")),
+            MetricCard("staff", accounts.Count.ToString(), "Branch staff", "All roles", Brush("SageSoftBrush")),
             MetricCard("clients", accounts.Count(x => x.Role == UserRole.Receptionist).ToString(), "Receptionists", "Front desk", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
             MetricCard("reports", accounts.Count(x => x.Role == UserRole.Manager).ToString(), "Managers", "Operations", Brush("GoldSoftBrush")),
             MetricCard("medical", accounts.Count(x => x.Role == UserRole.Veterinarian).ToString(), "Veterinarians", "Clinical care", Brush("SageSoftBrush"))));
@@ -92,11 +127,13 @@ public partial class MainWindow
         return root;
     }
 
-    private UIElement BuildPlatformBranchesPage()
+    private UIElement BuildPlatformBranchesPage() => BuildPlatformBranchesContent();
+
+    private UIElement BuildPlatformBranchesContent()
     {
-        var tenants = _master.GetTenants().ToArray();
+        var tenants = _administrationController.GetTenants().ToArray();
         var branches = tenants
-            .SelectMany(tenant => _master.GetBranches(tenant.Id)
+            .SelectMany(tenant => _administrationController.GetBranches(tenant.Id)
                 .Select(branch => new BranchDirectoryRecord { Tenant = tenant, Branch = branch }))
             .ToArray();
         var branchingTenants = tenants
@@ -105,13 +142,13 @@ public partial class MainWindow
         var remainingCapacity = branchingTenants.Sum(tenant =>
             Math.Max(0, tenant.MaxBranches - branches.Count(x => x.TenantId == tenant.Id && x.Branch.IsActive)));
         var table = Table(branches,
-            Column("ORGANIZATION", nameof(BranchDirectoryRecord.Organization), 230),
-            Column("PLAN", nameof(BranchDirectoryRecord.Plan), 150),
-            Column("CODE", nameof(BranchDirectoryRecord.Code), 90),
-            Column("BRANCH", nameof(BranchDirectoryRecord.Name), 190),
-            Column("DATABASE", nameof(BranchDirectoryRecord.DatabasePath), 250),
-            Column("TYPE", nameof(BranchDirectoryRecord.Type), 95),
-            Column("STATUS", nameof(BranchDirectoryRecord.Status), 95));
+            Column("ORGANIZATION", nameof(BranchDirectoryRecord.Organization), 220),
+            Column("PLAN", nameof(BranchDirectoryRecord.Plan), 140),
+            Column("CODE", nameof(BranchDirectoryRecord.Code), 85),
+            Column("BRANCH", nameof(BranchDirectoryRecord.Name), 185),
+            Column("DATABASE", nameof(BranchDirectoryRecord.DatabasePath), 240),
+            Column("TYPE", nameof(BranchDirectoryRecord.Type), 90),
+            Column("STATUS", nameof(BranchDirectoryRecord.Status), 90));
         table.MouseDoubleClick += (_, _) =>
         {
             if (table.SelectedItem is BranchDirectoryRecord record)
@@ -120,7 +157,7 @@ public partial class MainWindow
 
         var root = VerticalPage();
         root.Children.Add(PageHeader("Tenant branches",
-            $"Manage isolated branch databases on {_administrationServer.Name}. Only a plan with Branching can add branches.",
+            $"Manage isolated branch databases on {_administrationServer.Name}. Only organizations on a branching-enabled plan can add branches.",
             ActionButton("Edit selected", (_, _) =>
             {
                 if (table.SelectedItem is BranchDirectoryRecord record) OpenBranchDialog(record.Branch, record.TenantId);
@@ -128,10 +165,30 @@ public partial class MainWindow
             }, false),
             ActionButton("＋ Add branch", (_, _) => OpenBranchDialog())));
         root.Children.Add(Metrics(
-            MetricCard("organization", tenants.Length.ToString(), "Organizations", "On this SQL server", Brush("SageSoftBrush")),
-            MetricCard("reports", branchingTenants.Length.ToString(), "Branch-enabled", "Full Clinic or equivalent", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("organization", branches.Count(x => x.Branch.IsActive).ToString(), "Active branches", "Isolated databases", Brush("GoldSoftBrush")),
-            MetricCard("calendar", remainingCapacity.ToString(), "Available branch slots", "Across enabled plans", new SolidColorBrush(Color.FromRgb(248, 233, 231)))));
+            MetricCard("organization", branches.Length.ToString(), "Total branches", "Across all tenants", Brush("SageSoftBrush")),
+            MetricCard("check", branches.Count(x => x.Branch.IsActive).ToString(), "Active branches", "Isolated SQL databases", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
+            MetricCard("reports", branchingTenants.Length.ToString(), "Branch-enabled orgs", "Full Clinic or equivalent", Brush("GoldSoftBrush")),
+            MetricCard("calendar", remainingCapacity.ToString(), "Available branch slots", "Remaining capacity", new SolidColorBrush(Color.FromRgb(248, 233, 231)))));
+
+        var search = new TextBox { ToolTip = "Search organization, branch code, name, or database" };
+        var orgFilter = ChoiceFilter(new[] { "All organizations" }.Concat(tenants.Select(x => x.Name).Distinct()));
+        var statusFilter = ChoiceFilter(["All statuses", "Active", "Inactive"]);
+        statusFilter.Tag = "STATUS";
+        var view = ResetView(branches);
+        void Apply()
+        {
+            var term = search.Text.Trim();
+            var org = orgFilter.SelectedItem?.ToString();
+            var status = statusFilter.SelectedItem?.ToString();
+            view.Filter = item => item is BranchDirectoryRecord r
+                && (string.IsNullOrEmpty(term) || Contains(r.Organization, term) || Contains(r.Code, term) || Contains(r.Name, term) || Contains(r.DatabasePath, term))
+                && (org == "All organizations" || r.Tenant.Name == org)
+                && (status == "All statuses" || r.Status == status);
+        }
+        search.TextChanged += (_, _) => Apply();
+        orgFilter.SelectionChanged += (_, _) => Apply();
+        statusFilter.SelectionChanged += (_, _) => Apply();
+        root.Children.Add(Toolbar(search, orgFilter, statusFilter));
         root.Children.Add(Panel(table, new Thickness(0)));
         return root;
     }
@@ -157,7 +214,9 @@ public partial class MainWindow
                         "No branch-enabled organization", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
-                var selectedTenant = tenantChoices.First();
+                var selectedTenant = targetTenantId is not null && tenantChoices.Any(x => x.Value.Id == targetTenantId)
+                    ? tenantChoices.First(x => x.Value.Id == targetTenantId)
+                    : tenantChoices.First();
                 fields.Add(new FieldDefinition("tenant", "Organization", FieldKind.Choice, selectedTenant.Key, tenantChoices.Keys.ToArray(),
                     Help: "Only organizations whose subscription includes Branching are listed.", SpanColumns: true));
             }
@@ -205,191 +264,198 @@ public partial class MainWindow
 
     private UIElement BuildBranchAdminsPage()
     {
-        var accounts = _master.GetStaff(role: UserRole.Admin).ToArray();
+        var accounts = _administrationController.GetBranchAdmins().ToArray();
+        var activeTenants = _administrationController.GetTenants().Where(x => x.IsActive).ToArray();
+        var uncoveredOrgs = activeTenants.Count(t => !accounts.Any(a => a.TenantId == t.Id && a.IsActive));
         var table = Table(accounts,
             Column("USERNAME", nameof(StaffAccountRecord.Username), 150), Column("ADMINISTRATOR", nameof(StaffAccountRecord.FullName), 220),
             Column("ORGANIZATION", nameof(StaffAccountRecord.TenantName), 230), Column("STATUS", nameof(StaffAccountRecord.Status), 100));
         table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is StaffAccountRecord record) OpenBranchAdminDialog(record); };
         var root = VerticalPage();
-        root.Children.Add(PageHeader("Branch administrators", "Super Admin assigns administrator access to a specific organization; branch admins assign only operational staff.",
+        root.Children.Add(PageHeader("Branch administrators", "Assign organization-scoped administrators. Branch admins manage operational staff only within their own tenant.",
             ActionButton("Edit selected", (_, _) => { if (table.SelectedItem is StaffAccountRecord record) OpenBranchAdminDialog(record); else ShowSelectionRequired("branch administrator"); }, false),
             ActionButton("Toggle access", (_, _) => { if (table.SelectedItem is StaffAccountRecord record) ToggleAccount(record); else ShowSelectionRequired("branch administrator"); }, false),
             ActionButton("＋ Assign admin", (_, _) => OpenBranchAdminDialog())));
+        root.Children.Add(Metrics(
+            MetricCard("staff", accounts.Length.ToString(), "Branch administrators", "Assigned accounts", Brush("SageSoftBrush")),
+            MetricCard("check", accounts.Count(x => x.IsActive).ToString(), "Active accounts", "Can sign in", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
+            MetricCard("feedback", accounts.Count(x => !x.IsActive).ToString(), "Inactive accounts", "Access paused", Brush("GoldSoftBrush")),
+            MetricCard("organization", uncoveredOrgs.ToString(), "Orgs missing admin", uncoveredOrgs == 0 ? "All orgs covered" : "Assign admin",
+                uncoveredOrgs == 0 ? Brush("SageSoftBrush") : new SolidColorBrush(Color.FromRgb(248, 233, 231)))));
         var search = new TextBox { ToolTip = "Search administrator, username or organization" };
+        var statusFilter = ChoiceFilter(["All statuses", "Active", "Inactive"]);
+        statusFilter.Tag = "STATUS";
         var view = ResetView(accounts);
-        search.TextChanged += (_, _) => { var term = search.Text.Trim(); view.Filter = item => item is StaffAccountRecord record && (string.IsNullOrEmpty(term) || Contains(record.Username, term) || Contains(record.FullName, term) || Contains(record.TenantName, term)); };
-        root.Children.Add(Toolbar(search));
+        void Apply()
+        {
+            var term = search.Text.Trim();
+            var status = statusFilter.SelectedItem?.ToString();
+            view.Filter = item => item is StaffAccountRecord record
+                && (string.IsNullOrEmpty(term) || Contains(record.Username, term) || Contains(record.FullName, term) || Contains(record.TenantName, term))
+                && (status == "All statuses" || record.Status == status);
+        }
+        search.TextChanged += (_, _) => Apply();
+        statusFilter.SelectionChanged += (_, _) => Apply();
+        root.Children.Add(Toolbar(search, statusFilter));
         root.Children.Add(Panel(table, new Thickness(0)));
         return root;
     }
 
     private UIElement BuildOrganizationsPage()
     {
-        var tenants = _master.GetTenants().ToArray();
+        var root = VerticalPage();
+        root.Children.Add(BuildWorkspaceTabStrip(
+            [("organizations", "Organizations"), ("branches", "Tenant branches")],
+            _superAdminOrgTab,
+            tab =>
+            {
+                _superAdminOrgTab = tab;
+                Navigate("organizations");
+            }));
+
+        if (_superAdminOrgTab == "branches")
+        {
+            root.Children.Add(BuildPlatformBranchesContent());
+            return root;
+        }
+
+        var tenants = _administrationController.GetTenants().ToArray();
+        var totalBranches = tenants.Sum(t => _administrationController.GetBranches(t.Id).Count(b => b.IsActive));
         var table = Table(tenants,
             Column("CODE", nameof(TenantRecord.Code), 100), Column("ORGANIZATION", nameof(TenantRecord.Name), 220),
-            Column("DATABASE", nameof(TenantRecord.DatabasePath), 300), Column("SUBSCRIPTION", nameof(TenantRecord.SubscriptionPlanName), 150),
-            Column("SYNC ENDPOINT", nameof(TenantRecord.SyncEndpoint), 180),
+            Column("DATABASE", nameof(TenantRecord.DatabasePath), 260), Column("SUBSCRIPTION", nameof(TenantRecord.SubscriptionPlanName), 150),
+            Column("MAX BRANCHES", nameof(TenantRecord.MaxBranches), 115),
             Column("STATUS", nameof(TenantRecord.Status), 90));
-        var root = VerticalPage();
         table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is TenantRecord record) OpenTenantDialog(record); };
-        root.Children.Add(PageHeader("Organizations", "Manage each organization's isolated tenant database and access status.",
+        root.Children.Add(PageHeader("Organizations", "Manage isolated SQL Server tenant databases, assigned subscription plans, and active status.",
             ActionButton("Edit selected", (_, _) => { if (table.SelectedItem is TenantRecord record) OpenTenantDialog(record); else ShowSelectionRequired("organization"); }, false),
+            ActionButton("＋ Add branch", (_, _) =>
+            {
+                if (table.SelectedItem is TenantRecord selected && selected.SubscriptionFeatures.HasFlag(SubscriptionFeatures.Branching))
+                {
+                    _superAdminOrgTab = "branches";
+                    OpenBranchDialog(targetTenantId: selected.Id);
+                }
+                else
+                {
+                    _superAdminOrgTab = "branches";
+                    OpenBranchDialog();
+                }
+            }, false),
             ActionButton("＋ Add organization", (_, _) => OpenTenantDialog())));
+        root.Children.Add(Metrics(
+            MetricCard("organization", tenants.Length.ToString(), "Total organizations", "Registered tenants", Brush("SageSoftBrush")),
+            MetricCard("check", tenants.Count(x => x.IsActive).ToString(), "Active organizations", "Sign-in enabled", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
+            MetricCard("reports", tenants.Count(x => x.SubscriptionFeatures.HasFlag(SubscriptionFeatures.Branching)).ToString(), "Branch-enabled", "Multi-branch plans", Brush("GoldSoftBrush")),
+            MetricCard("organization", totalBranches.ToString(), "Active branches", "Isolated branch DBs", Brush("SageSoftBrush"))));
+
+        var search = new TextBox { ToolTip = "Search code, organization name, database, or subscription" };
+        var planFilter = ChoiceFilter(new[] { "All plans" }.Concat(tenants.Select(x => x.SubscriptionPlanName).Distinct().OrderBy(x => x)));
+        var statusFilter = ChoiceFilter(["All statuses", "Active", "Inactive"]);
+        statusFilter.Tag = "STATUS";
+        var view = ResetView(tenants);
+        void Apply()
+        {
+            var term = search.Text.Trim();
+            var plan = planFilter.SelectedItem?.ToString();
+            var status = statusFilter.SelectedItem?.ToString();
+            view.Filter = item => item is TenantRecord t
+                && (string.IsNullOrEmpty(term) || Contains(t.Code, term) || Contains(t.Name, term) || Contains(t.DatabasePath, term) || Contains(t.SubscriptionPlanName, term))
+                && (plan == "All plans" || t.SubscriptionPlanName == plan)
+                && (status == "All statuses" || t.Status == status);
+        }
+        search.TextChanged += (_, _) => Apply();
+        planFilter.SelectionChanged += (_, _) => Apply();
+        statusFilter.SelectionChanged += (_, _) => Apply();
+        root.Children.Add(Toolbar(search, planFilter, statusFilter));
         root.Children.Add(Panel(table, new Thickness(0)));
         return root;
     }
 
+    private sealed record SubscriptionPlanRow(SubscriptionPlanRecord Plan, int AssignedOrganizations)
+    {
+        public string Code => Plan.Code;
+        public string Name => Plan.Name;
+        public string Modules => Plan.Modules;
+        public int MaxBranches => Plan.MaxBranches;
+        public string Status => Plan.Status;
+    }
+
     private UIElement BuildSubscriptionsPage()
     {
-        var plans = _master.GetSubscriptionPlans().ToArray();
-        var table = Table(plans,
-            Column("CODE", nameof(SubscriptionPlanRecord.Code), 110), Column("PLAN", nameof(SubscriptionPlanRecord.Name), 180),
-            Column("MODULES", nameof(SubscriptionPlanRecord.Modules), 600), Column("BRANCH LIMIT", nameof(SubscriptionPlanRecord.MaxBranches), 120),
-            Column("STATUS", nameof(SubscriptionPlanRecord.Status), 100));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is SubscriptionPlanRecord plan) OpenSubscriptionDialog(plan); };
+        var plans = _administrationController.GetSubscriptionPlans().ToArray();
+        var tenants = _administrationController.GetTenants();
+        var rows = plans
+            .Select(p => new SubscriptionPlanRow(p, tenants.Count(t => string.Equals(t.SubscriptionPlanCode, p.Code, StringComparison.OrdinalIgnoreCase))))
+            .ToArray();
+        var table = Table(rows,
+            Column("CODE", nameof(SubscriptionPlanRow.Code), 95), Column("PLAN", nameof(SubscriptionPlanRow.Name), 165),
+            Column("ORGS", nameof(SubscriptionPlanRow.AssignedOrganizations), 70),
+            Column("MODULES", nameof(SubscriptionPlanRow.Modules), 540), Column("BRANCH LIMIT", nameof(SubscriptionPlanRow.MaxBranches), 110),
+            Column("STATUS", nameof(SubscriptionPlanRow.Status), 95));
+        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is SubscriptionPlanRow row) OpenSubscriptionDialog(row.Plan); };
         var root = VerticalPage();
-        root.Children.Add(PageHeader("Subscription settings", "Super Admin defines plan modules and branch limits. Assign a plan on each organization record.",
-            ActionButton("Edit selected", (_, _) => { if (table.SelectedItem is SubscriptionPlanRecord plan) OpenSubscriptionDialog(plan); else ShowSelectionRequired("subscription plan"); }, false),
+        root.Children.Add(PageHeader("Subscription settings", "Define module flags and branch limits for each tier. Assign a plan to any tenant from Organizations & branches.",
+            ActionButton("Edit selected", (_, _) => { if (table.SelectedItem is SubscriptionPlanRow row) OpenSubscriptionDialog(row.Plan); else ShowSelectionRequired("subscription plan"); }, false),
             ActionButton("＋ Add plan", (_, _) => OpenSubscriptionDialog())));
+        root.Children.Add(Metrics(
+            MetricCard("reports", plans.Length.ToString(), "Subscription plans", "Configured tiers", Brush("SageSoftBrush")),
+            MetricCard("check", plans.Count(x => x.IsActive).ToString(), "Active plans", "Available for assignment", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
+            MetricCard("organization", tenants.Count.ToString(), "Assigned organizations", "Mapped to a plan", Brush("GoldSoftBrush")),
+            MetricCard("organization", plans.Count(x => x.Features.HasFlag(SubscriptionFeatures.Branching)).ToString(), "Branch-enabled plans", "Allow multiple branches", Brush("SageSoftBrush"))));
+
+        var search = new TextBox { ToolTip = "Search plan code, name, or module flag" };
+        var statusFilter = ChoiceFilter(["All statuses", "Active", "Inactive"]);
+        statusFilter.Tag = "STATUS";
+        var view = ResetView(rows);
+        void Apply()
+        {
+            var term = search.Text.Trim();
+            var status = statusFilter.SelectedItem?.ToString();
+            view.Filter = item => item is SubscriptionPlanRow r
+                && (string.IsNullOrEmpty(term) || Contains(r.Code, term) || Contains(r.Name, term) || Contains(r.Modules, term))
+                && (status == "All statuses" || r.Status == status);
+        }
+        search.TextChanged += (_, _) => Apply();
+        statusFilter.SelectionChanged += (_, _) => Apply();
+        root.Children.Add(Toolbar(search, statusFilter));
         root.Children.Add(Panel(table, new Thickness(0)));
         return root;
     }
 
     private UIElement BuildAuditPage()
     {
-        var records = _session.Role == UserRole.SuperAdmin
-            ? _master.GetAuditLogs(limit: 500).ToArray()
-            : _store.GetAuditLogs(500).Concat(_master.GetAuditLogs(_session.TenantId, 200)).OrderByDescending(x => x.OccurredUtc).ToArray();
+        var records = _administrationController.GetAuditLogs(_session);
         var table = Table(records,
             Column("TIME", nameof(AuditLogRecord.Occurred), 165), Column("ACTOR", nameof(AuditLogRecord.ActorUsername), 160),
-            Column("ACTION", nameof(AuditLogRecord.Action), 120), Column("ENTITY", nameof(AuditLogRecord.EntityType), 120),
-            Column("RECORD", nameof(AuditLogRecord.EntityId), 150), Column("DETAILS", nameof(AuditLogRecord.Details), 360));
+            Column("ACTION", nameof(AuditLogRecord.Action), 130), Column("ENTITY", nameof(AuditLogRecord.EntityType), 125),
+            Column("RECORD", nameof(AuditLogRecord.EntityId), 145), Column("DETAILS", nameof(AuditLogRecord.Details), 350));
         var root = VerticalPage();
-        root.Children.Add(PageHeader("Audit logs", "Review access-control and local transaction events without changing operational data."));
+        root.Children.Add(PageHeader(_session.Role == UserRole.SuperAdmin ? "Master audit logs" : "Audit logs",
+            "Review access-control, subscription, tenant, and transaction audit trails without modifying operational data."));
+        if (_session.Role == UserRole.SuperAdmin)
+        {
+            root.Children.Add(Metrics(
+                MetricCard("audit", records.Count.ToString(), "Audit events", "Master governance log", Brush("SageSoftBrush")),
+                MetricCard("staff", records.Count(x => x.EntityType == "User").ToString(), "Account changes", "Role & access updates", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
+                MetricCard("organization", records.Count(x => x.EntityType is "Tenant" or "Branch").ToString(), "Tenant & branch", "Isolation & provisioning", Brush("GoldSoftBrush")),
+                MetricCard("reports", records.Count(x => x.EntityType == "SubscriptionPlan").ToString(), "Plan updates", "Entitlement changes", Brush("SageSoftBrush"))));
+        }
         var search = new TextBox { ToolTip = "Search actor, action, entity or details" };
+        var entities = new[] { "All entities" }.Concat(records.Select(x => x.EntityType).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().OrderBy(x => x)).ToArray();
+        var entityFilter = ChoiceFilter(entities);
         var view = ResetView(records);
-        search.TextChanged += (_, _) => { var term = search.Text.Trim(); view.Filter = item => item is AuditLogRecord record && (string.IsNullOrEmpty(term) || Contains(record.ActorUsername, term) || Contains(record.Action, term) || Contains(record.EntityType, term) || Contains(record.Details, term)); };
-        root.Children.Add(Toolbar(search));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
-    }
-
-    private UIElement BuildSyncPage()
-    {
-        var selectedTenant = _session.Role == UserRole.SuperAdmin && _syncTenantId is not null
-            ? _master.GetTenants().FirstOrDefault(x => x.Id == _syncTenantId && x.IsActive) : null;
-        var selectedBranch = selectedTenant is null ? null : _master.GetBranches(selectedTenant.Id).FirstOrDefault(x => x.Id == _syncBranchId && x.IsActive);
-        var displayedService = _session.Role == UserRole.SuperAdmin
-            ? selectedTenant is null || selectedBranch is null ? null : CreateSyncService(selectedTenant, selectedBranch)
-            : _sync;
-        var status = displayedService?.GetStatus() ?? new SyncStatus(0, null, null, "Select an organization");
-        var context = _session.Role == UserRole.SuperAdmin
-            ? selectedBranch is null ? "Select an organization and branch to see its sync status." : $"Status for {selectedTenant!.Name} / {selectedBranch.Name}."
-            : $"Status for {_session.TenantName} / {_session.BranchName}.";
-        async void RunCloudBackupClick(object sender, RoutedEventArgs _) => await RunCloudBackupAsync((Button)sender);
-        var root = VerticalPage();
-        root.Children.Add(PageHeader("Sync & backup", $"{context} The local tenant database is authoritative; backups are available on every plan.",
-            _session.Role == UserRole.SuperAdmin ? ActionButton("Select organization", (_, _) => ChooseSyncTenant(), false) : new StackPanel(),
-            PageIncluded("incremental-sync") ? ActionButton("Incremental sync", (_, _) => RunIncrementalSync()) : new StackPanel(),
-            ActionButton("Cloud backup", RunCloudBackupClick)));
-        root.Children.Add(Metrics(
-            MetricCard("sync", status.PendingEvents.ToString(), "Pending events", "Transactional outbox", Brush("GoldSoftBrush")),
-            MetricCard("activity", status.LastIncrementalSyncUtc is null ? "Never" : "Synced", "Last incremental sync", status.LastIncremental, Brush("SageSoftBrush")),
-            MetricCard("records", status.LastFullBackupUtc is null ? "Never" : "Protected", "Last cloud backup", status.LastBackup, new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("check", "Local", "Operational source", "No cloud writes in request path", Brush("SageSoftBrush"))));
-        var destinations = new StackPanel();
-        destinations.Children.Add(SectionHeading("Backup destinations", "Cloud backup creates a local recovery copy first, then copies it atomically to the configured cloud mirror."));
-        destinations.Children.Add(InfoRow("LOCAL", "Local recovery copy", displayedService?.LocalBackupTarget ?? "Select an organization and branch", displayedService is null ? "Waiting" : "Ready"));
-        destinations.Children.Add(InfoRow("CLOUD", "Configured cloud mirror", displayedService?.CloudBackupTarget ?? "Select an organization and branch", displayedService is null ? "Waiting" : "Ready"));
-        var destinationPanel = Panel(destinations);
-        destinationPanel.Margin = new Thickness(0, 0, 0, 18);
-        root.Children.Add(destinationPanel);
-        var panel = new StackPanel();
-        panel.Children.Add(SectionHeading("Race-condition protection", "Every write and sync path has an explicit concurrency boundary"));
-        panel.Children.Add(InfoRow("TX", "Serializable SQL transaction", "Update locks serialize writers while committed reads remain available", "Enabled"));
-        panel.Children.Add(InfoRow("REV", "Optimistic data revision", "Stale sessions reload instead of overwriting newer branch data", "Enabled"));
-        panel.Children.Add(InfoRow("OUT", "Transactional outbox", "Local data and incremental sync events commit together", "Enabled"));
-        panel.Children.Add(InfoRow("LOCK", "Expiring sync lease", "Only one incremental sync or cloud backup runs per tenant", "Enabled"));
-        root.Children.Add(Panel(panel));
-        return root;
-    }
-
-    private UIElement BuildConsultationsPage()
-    {
-        var records = Data.Consultations.Where(x => Same(x.Veterinarian, _session.Name)).ToArray();
-        var table = Table(records,
-            Column("DATE", nameof(ConsultationRecord.Date), 110), Column("CLIENT & PATIENT", nameof(ConsultationRecord.PatientVisit), 190),
-            Column("CHIEF COMPLAINT", nameof(ConsultationRecord.ChiefComplaint), 190), Column("ASSESSMENT", nameof(ConsultationRecord.Summary), 220),
-            Column("TREATMENT PLAN", nameof(ConsultationRecord.TreatmentPlan), 260), Column("FOLLOW-UP", nameof(ConsultationRecord.FollowUpPlan), 200),
-            Column("STATUS", nameof(ConsultationRecord.Status), 110));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is ConsultationRecord record) OpenConsultationDialog(record); };
-        var root = VerticalPage();
-        root.Children.Add(PageHeader("Consultations & treatment", "Document assessments, treatment plans, medical notes, and vaccinations for assigned visits.",
-            ActionButton("Open selected", (_, _) => { if (table.SelectedItem is ConsultationRecord record) OpenConsultationDialog(record); else ShowSelectionRequired("consultation"); }, false),
-            ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Consultations, table.SelectedItem as ConsultationRecord, "consultations", "consultation"), false),
-            ActionButton("Start consultation", (_, _) => OpenConsultationDialog())));
-        root.Children.Add(Metrics(
-            MetricCard("medical", records.Count(x => x.Status == "In progress").ToString(), "In progress", "Active clinical work", Brush("SageSoftBrush")),
-            MetricCard("records", records.Count(x => x.Status == "Draft").ToString(), "Draft records", "Needs completion", new SolidColorBrush(Color.FromRgb(248, 233, 231))),
-            MetricCard("check", records.Count(x => x.Status == "Completed").ToString(), "Completed", "Signed clinical records", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("reminder", records.Count(x => !string.IsNullOrWhiteSpace(x.FollowUpPlan)).ToString(), "Follow-up plans", "Continuity of care", Brush("GoldSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search patient, owner, complaint, assessment or treatment" };
-        var filter = ChoiceFilter(["All statuses", "Draft", "In progress", "Completed"]);
-        var view = CollectionViewSource.GetDefaultView(records);
         void Apply()
         {
             var term = search.Text.Trim();
-            var status = filter.SelectedItem?.ToString();
-            view.Filter = item => item is ConsultationRecord record
-                && (string.IsNullOrEmpty(term) || Contains(record.ClientName, term) || Contains(record.PetName, term) || Contains(record.ChiefComplaint, term) || Contains(record.Assessment, term) || Contains(record.TreatmentPlan, term))
-                && (status == "All statuses" || record.Status == status);
+            var entity = entityFilter.SelectedItem?.ToString();
+            view.Filter = item => item is AuditLogRecord record
+                && (string.IsNullOrEmpty(term) || Contains(record.ActorUsername, term) || Contains(record.Action, term) || Contains(record.EntityType, term) || Contains(record.Details, term))
+                && (entity == "All entities" || record.EntityType == entity);
         }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
-    }
-
-    private UIElement BuildMedicalRecordsPage()
-    {
-        var records = Data.Consultations.Where(x => Same(x.Veterinarian, _session.Name)).ToArray();
-        var table = Table(records,
-            Column("DATE", nameof(ConsultationRecord.Date), 110), Column("CLIENT & PATIENT", nameof(ConsultationRecord.PatientVisit), 190),
-            Column("CHIEF COMPLAINT", nameof(ConsultationRecord.ChiefComplaint), 190), Column("ASSESSMENT", nameof(ConsultationRecord.Assessment), 220),
-            Column("PRESCRIPTIONS", nameof(ConsultationRecord.Prescriptions), 210), Column("VACCINATIONS", nameof(ConsultationRecord.Vaccinations), 180),
-            Column("FOLLOW-UP PLAN", nameof(ConsultationRecord.FollowUpPlan), 220), Column("STATUS", nameof(ConsultationRecord.Status), 100));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is ConsultationRecord record) OpenConsultationDialog(record); };
-        var root = VerticalPage();
-        root.Children.Add(PageHeader("Medical records", "Review visit reasons, assessments, prescriptions, vaccinations, and continuity-of-care plans for assigned patients.",
-            ActionButton("Review selected", (_, _) => { if (table.SelectedItem is ConsultationRecord record) OpenConsultationDialog(record); else ShowSelectionRequired("medical record"); }, false)));
-        root.Children.Add(Metrics(
-            MetricCard("records", records.Length.ToString(), "Clinical records", "Assigned patients", Brush("SageSoftBrush")),
-            MetricCard("medical", records.Count(x => !string.IsNullOrWhiteSpace(x.Prescriptions)).ToString(), "With prescriptions", "Medication plans", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("check", records.Count(x => !string.IsNullOrWhiteSpace(x.ClientInstructions)).ToString(), "Owner instructions", "Documented home care", Brush("GoldSoftBrush")),
-            MetricCard("reminder", records.Count(x => !string.IsNullOrWhiteSpace(x.FollowUpPlan)).ToString(), "Follow-up plans", "Continuity recorded", new SolidColorBrush(Color.FromRgb(248, 233, 231)))));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
-    }
-
-    private UIElement BuildInventoryPage()
-    {
-        var table = Table(Data.Inventory,
-            Column("ITEM", nameof(InventoryRecord.ItemName), 220), Column("CATEGORY", nameof(InventoryRecord.Category), 140),
-            Column("QUANTITY", nameof(InventoryRecord.Quantity), 100), Column("UNIT", nameof(InventoryRecord.Unit), 100),
-            Column("REORDER LEVEL", nameof(InventoryRecord.ReorderLevel), 120), Column("STATUS", nameof(InventoryRecord.StockStatus), 110),
-            Column("UPDATED", nameof(InventoryRecord.Updated), 150));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is InventoryRecord record) OpenInventoryDialog(record); };
-        var root = VerticalPage();
-        root.Children.Add(PageHeader("Inventory", "Maintain local stock quantities for treatment supplies, vaccines, and clinical resources.",
-            ActionButton("Update selected", (_, _) => { if (table.SelectedItem is InventoryRecord record) OpenInventoryDialog(record); else ShowSelectionRequired("inventory item"); }, false),
-            ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Inventory, table.SelectedItem as InventoryRecord, "inventory", "inventory item"), false),
-            ActionButton("＋ Add item", (_, _) => OpenInventoryDialog())));
-        root.Children.Add(Metrics(
-            MetricCard("inventory", Data.Inventory.Count.ToString(), "Tracked items", "Local inventory", Brush("SageSoftBrush")),
-            MetricCard("feedback", Data.Inventory.Count(x => x.Quantity <= x.ReorderLevel).ToString(), "Reorder needed", "Stock alert", new SolidColorBrush(Color.FromRgb(248, 233, 231))),
-            MetricCard("medical", Data.Inventory.Count(x => x.Category == "Vaccines").ToString(), "Vaccines", "Clinical stock", Brush("GoldSoftBrush")),
-            MetricCard("check", Data.Inventory.Count(x => x.Quantity > x.ReorderLevel).ToString(), "In stock", "Above threshold", new SolidColorBrush(Color.FromRgb(232, 242, 244)))));
+        search.TextChanged += (_, _) => Apply();
+        entityFilter.SelectionChanged += (_, _) => Apply();
+        root.Children.Add(Toolbar(search, entityFilter));
         root.Children.Add(Panel(table, new Thickness(0)));
         return root;
     }
@@ -503,160 +569,6 @@ public partial class MainWindow
         {
             ShowAdministrationError(exception);
         }
-    }
-
-    private void OpenConsultationDialog(ConsultationRecord? existing = null)
-    {
-        if (!RequireSubscribed("consultations")) return;
-        var visits = Data.Appointments.Where(x => Same(x.Veterinarian, _session.Name) && x.Status != "Cancelled")
-            .OrderByDescending(x => x.Date.Date == DateTime.Today).ThenBy(x => x.Date).ThenBy(x => x.Time).ToArray();
-        if (visits.Length == 0) { ShowWorkflowNotice("No assigned appointments", "There are no active appointments assigned to this veterinarian. Ask the receptionist or administrator to assign a visit first."); return; }
-        var labels = visits.ToDictionary(x => $"{x.Id} · {x.PetName} · {x.ClientName}", x => x);
-        var selected = existing is null ? labels.Keys.First() : labels.FirstOrDefault(x => x.Value.Id == existing.AppointmentId).Key ?? labels.Keys.First();
-        var initialVisit = labels[selected];
-        var dialog = new RecordDialog(this, existing is null ? "Start consultation" : "Update consultation",
-            "Clinical documentation is stored locally and queued for incremental sync after commit.",
-            [
-                new("visit", "Assigned visit", FieldKind.Choice, selected, labels.Keys.ToArray()),
-                new("date", "Consultation date", FieldKind.Date, existing?.Date ?? DateTime.Today),
-                new("complaint", "Chief complaint / visit reason", FieldKind.Multiline, existing?.ChiefComplaint ?? initialVisit.Notes, Required: false, SpanColumns: true),
-                new("vitals", "Vitals and observations", FieldKind.Multiline, existing?.Vitals, Required: false, Help: "Weight, temperature, pulse, respiration, hydration, and behavior when clinically relevant.", SpanColumns: true),
-                new("assessment", "Assessment", FieldKind.Multiline, existing?.Assessment, SpanColumns: true),
-                new("plan", "Treatment plan", FieldKind.Multiline, existing?.TreatmentPlan, SpanColumns: true),
-                new("prescriptions", "Medications and prescriptions", FieldKind.Multiline, existing?.Prescriptions, Required: false, SpanColumns: true),
-                new("vaccinations", "Vaccinations", FieldKind.Multiline, existing?.Vaccinations, Required: false, SpanColumns: true),
-                new("notes", "Medical notes", FieldKind.Multiline, existing?.MedicalNotes, Required: false, SpanColumns: true),
-                new("followUp", "Follow-up plan", FieldKind.Multiline, existing?.FollowUpPlan, Required: false, Help: "Record the recommended recheck timing, monitoring, or diagnostic next step.", SpanColumns: true),
-                new("instructions", "Client care instructions", FieldKind.Multiline, existing?.ClientInstructions, Required: false, Help: "Plain-language home care, warning signs, and when the owner should contact PawCare.", SpanColumns: true),
-                new("status", "Status", FieldKind.Choice, existing?.Status ?? "In progress", ["Draft", "In progress", "Completed"])
-            ], validate: ValidateConsultation);
-        if (dialog.ShowModal() != true) return;
-        var visit = labels[dialog.Text("visit")];
-        var record = existing ?? new ConsultationRecord { Id = _store.NextId("CON", 100, Data.Consultations.Count) };
-        record.AppointmentId = visit.Id; record.Date = dialog.Date("date") ?? DateTime.Today; record.ClientName = visit.ClientName; record.PetName = visit.PetName;
-        record.Veterinarian = _session.Name; record.ChiefComplaint = dialog.Text("complaint"); record.Vitals = dialog.Text("vitals");
-        record.Assessment = dialog.Text("assessment"); record.TreatmentPlan = dialog.Text("plan"); record.Prescriptions = dialog.Text("prescriptions");
-        record.Vaccinations = dialog.Text("vaccinations"); record.MedicalNotes = dialog.Text("notes"); record.FollowUpPlan = dialog.Text("followUp");
-        record.ClientInstructions = dialog.Text("instructions"); record.Status = dialog.Text("status");
-        if (existing is null) Data.Consultations.Insert(0, record);
-        if (record.Status == "Completed") visit.Status = "Completed";
-        PersistAndRefresh("consultations", "medical", existing is null ? "Consultation started" : "Consultation updated", $"{record.PetName} · {record.Status}");
-    }
-
-    private static string? ValidateConsultation(IReadOnlyDictionary<string, object?> values)
-    {
-        if (values["status"]?.ToString() != "Completed") return null;
-        if (string.IsNullOrWhiteSpace(values["assessment"]?.ToString())) return "Complete the assessment before signing this consultation as completed.";
-        if (string.IsNullOrWhiteSpace(values["plan"]?.ToString())) return "Complete the treatment plan before signing this consultation as completed.";
-        if (string.IsNullOrWhiteSpace(values["instructions"]?.ToString())) return "Add client care instructions before signing this consultation as completed.";
-        return null;
-    }
-
-    private void OpenInventoryDialog(InventoryRecord? existing = null)
-    {
-        if (!RequireSubscribed("inventory")) return;
-        var dialog = new RecordDialog(this, existing is null ? "Add inventory item" : "Update inventory item",
-            "Stock changes are committed to the local branch database before any cloud sync.",
-            [
-                new("item", "Item name", Value: existing?.ItemName),
-                new("category", "Category", FieldKind.Choice, existing?.Category ?? "Treatment", ["Vaccines", "Medication", "Treatment", "Supplies", "Other"]),
-                new("quantity", "Quantity", FieldKind.Number, existing?.Quantity ?? 0),
-                new("reorder", "Reorder level", FieldKind.Number, existing?.ReorderLevel ?? 5),
-                new("unit", "Unit", Value: existing?.Unit ?? "units")
-            ]);
-        if (dialog.ShowModal() != true) return;
-        if (dialog.Number("quantity") < 0 || dialog.Number("reorder") < 0) { MessageBox.Show(this, "Quantity and reorder level cannot be negative.", "Inventory", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-        var record = existing ?? new InventoryRecord { Id = _store.NextId("INV", 100, Data.Inventory.Count) };
-        record.ItemName = dialog.Text("item"); record.Category = dialog.Text("category"); record.Quantity = dialog.Number("quantity");
-        record.ReorderLevel = dialog.Number("reorder"); record.Unit = dialog.Text("unit"); record.UpdatedUtc = DateTime.UtcNow;
-        if (existing is null) Data.Inventory.Insert(0, record);
-        PersistAndRefresh("inventory", "inventory", existing is null ? "Inventory item added" : "Inventory updated", $"{record.ItemName} · {record.Quantity} {record.Unit}");
-    }
-
-    private void RunIncrementalSync()
-    {
-        if (!RequireSubscribed("incremental-sync")) return;
-        try
-        {
-            var service = ResolveSyncService();
-            if (service is null) return;
-            var result = service.SyncIncremental();
-            MessageBox.Show(this, $"Incremental sync completed. {result.EventCount} idempotent event(s) were written to:\n{result.Destination}", "Sync complete", MessageBoxButton.OK, MessageBoxImage.Information);
-            Navigate("sync");
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or DataConcurrencyException or SqlException or IOException)
-        {
-            ShowAdministrationError(exception);
-        }
-    }
-
-    private async Task RunCloudBackupAsync(Button button)
-    {
-        if (!RequireSubscribed("sync")) return;
-        var originalContent = button.Content;
-        try
-        {
-            var service = ResolveSyncService();
-            if (service is null) return;
-            button.IsEnabled = false;
-            button.Content = "Backing up...";
-            var result = await Task.Run(service.CreateCloudBackup);
-            MessageBox.Show(this,
-                $"Cloud backup completed successfully.\n\nLocal recovery copy:\n{result.LocalDestination}\n\nCloud mirror copy:\n{result.CloudDestination}",
-                "Cloud backup complete", MessageBoxButton.OK, MessageBoxImage.Information);
-            Navigate("sync");
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or DataConcurrencyException or SqlException or IOException)
-        {
-            ShowAdministrationError(exception);
-        }
-        finally
-        {
-            button.Content = originalContent;
-            button.IsEnabled = true;
-        }
-    }
-
-    private CloudSyncService? ResolveSyncService()
-    {
-        if (_session.Role != UserRole.SuperAdmin) return _sync;
-        if ((_syncTenantId is null || _syncBranchId is null || _master.GetTenants().All(x => x.Id != _syncTenantId || !x.IsActive) ||
-            _master.GetBranches(_syncTenantId).All(x => x.Id != _syncBranchId || !x.IsActive)) && !ChooseSyncTenant()) return null;
-        var tenants = _master.GetTenants();
-        var tenant = tenants.First(x => x.Id == _syncTenantId);
-        var branch = _master.GetBranches(tenant.Id).First(x => x.Id == _syncBranchId);
-        return CreateSyncService(tenant, branch);
-    }
-
-    private CloudSyncService CreateSyncService(TenantRecord tenant, BranchRecord branch)
-    {
-        var store = new ClinicDataStore(branch.DatabasePath, tenant.Id, _session.UserId, _session.Name, App.DatabasePaths, branch.Id);
-        store.Load();
-        return new CloudSyncService(App.DatabasePaths, store);
-    }
-
-    private bool ChooseSyncTenant()
-    {
-        var labels = _master.GetTenants().Where(x => x.IsActive).ToDictionary(x => $"{x.Code} · {x.Name}", x => x);
-        if (labels.Count == 0) return false;
-        var selected = labels.FirstOrDefault(x => x.Value.Id == _syncTenantId).Key ?? labels.Keys.First();
-        var dialog = new RecordDialog(this, "Choose organization", "Select the branch for status, sync, and backup.",
-            [new("tenant", "Organization", FieldKind.Choice, selected, labels.Keys.ToArray())], "Select");
-        if (dialog.ShowModal() != true) return false;
-        _syncTenantId = labels[dialog.Text("tenant")].Id;
-        var branches = _master.GetBranches(_syncTenantId).Where(x => x.IsActive).ToArray();
-        if (branches.Length == 0) return false;
-        if (branches.Length == 1) _syncBranchId = branches[0].Id;
-        else
-        {
-            var choices = branches.ToDictionary(x => $"{x.Code} · {x.Name}", x => x);
-            var branchDialog = new RecordDialog(this, "Choose branch", "Select the branch database to sync or back up.",
-                [new("branch", "Branch", FieldKind.Choice, choices.Keys.First(), choices.Keys.ToArray())], "Select");
-            if (branchDialog.ShowModal() != true) return false;
-            _syncBranchId = choices[branchDialog.Text("branch")].Id;
-        }
-        Navigate("sync");
-        return true;
     }
 
     private static Grid TwoColumnGrid(double left, double right)

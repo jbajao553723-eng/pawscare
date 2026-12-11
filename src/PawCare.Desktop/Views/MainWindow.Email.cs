@@ -13,7 +13,7 @@ public partial class MainWindow
     {
         if (!RequireSubscribed("reminders")) return;
         if (reminder is null) { ShowEmailNotice("Select a reminder first.", MessageBoxImage.Information); return; }
-        if (reminder.Channel != "Email") { ShowEmailNotice("This reminder uses another channel. Use 'Copy handoff' for SMS, Phone, or Messenger, or edit the reminder channel to Email.", MessageBoxImage.Warning); return; }
+        if (reminder.Channel != "Email") reminder.Channel = "Email";
         var client = ResolveReminderClient(reminder);
         if (client is null || !ClientEmailService.IsValidAddress(client.Email)) { ShowEmailNotice("Add a matching client profile with a valid email address first.", MessageBoxImage.Warning); return; }
         var sentDirectly = await TryReviewAndSendDraftAsync(() => ClientEmailService.Reminder(client, reminder), "Review reminder email", $"Reminder · {reminder.Type}");
@@ -111,31 +111,8 @@ public partial class MainWindow
             return;
         }
 
-        var supportsEmail = promotion.Channel.Contains("Email", StringComparison.OrdinalIgnoreCase);
-        var supportsSms = promotion.Channel.Contains("SMS", StringComparison.OrdinalIgnoreCase);
-        if (supportsEmail && supportsSms)
-        {
-            var stats = PromotionWorkflowService.GetAudienceStats(Data, promotion, DateTime.Today);
-            var emailVerb = EmailDeliveryService.IsConfigured ? "Automated Email batch" : "Email batch (BCC)";
-            var emailChoice = $"{emailVerb} — {stats.RemainingEmailCount} remaining";
-            var smsChoice = $"SMS handoff batch — {stats.RemainingSmsCount} remaining";
-            var defaultChoice = stats.RemainingEmailCount > 0 || stats.RemainingSmsCount == 0 ? emailChoice : smsChoice;
-            var modeDialog = new RecordDialog(this, "Choose campaign delivery channel",
-                $"\"{promotion.Name}\" supports both Email and SMS. Choose which consented batch to deliver now.",
-                [
-                    new("mode", "Delivery method", FieldKind.Choice, defaultChoice, [emailChoice, smsChoice], SpanColumns: true),
-                    new("summary", "Audience readiness", FieldKind.ReadOnly,
-                        $"{stats.EligibleCount} consented eligible · {stats.ContactedCount} already contacted · {stats.RemainingTotalCount} remaining", SpanColumns: true)
-                ], "Continue");
-            if (modeDialog.ShowModal() != true) return;
-            if (modeDialog.Text("mode") == emailChoice) OpenCampaignEmail(promotion);
-            else OpenCampaignSmsHandoff(promotion);
-            return;
-        }
-
-        if (supportsEmail) OpenCampaignEmail(promotion);
-        else if (supportsSms) OpenCampaignSmsHandoff(promotion);
-        else ShowEmailNotice("This campaign does not have a supported delivery channel. Edit it and choose Email, SMS, or SMS + Email.", MessageBoxImage.Warning);
+        if (promotion.Channel.Contains("Email", StringComparison.OrdinalIgnoreCase)) OpenCampaignEmail(promotion);
+        else ShowEmailNotice("This campaign must use Email (Gmail) as its delivery channel.", MessageBoxImage.Warning);
     }
 
     private async void OpenCampaignEmail(PromotionRecord? promotion)
@@ -235,51 +212,6 @@ public partial class MainWindow
         }
         catch (System.ComponentModel.Win32Exception)
         { ShowEmailNotice("No default email application could open this campaign draft.", MessageBoxImage.Error); }
-    }
-
-    private void OpenCampaignSmsHandoff(PromotionRecord promotion)
-    {
-        if (!RequireSubscribed("promotions")) return;
-        if (!PromotionWorkflowService.CanDeliverSms(promotion, DateTime.Today))
-        {
-            ShowEmailNotice("Approve and start this campaign within its scheduled dates, and make sure its channel includes SMS.", MessageBoxImage.Warning);
-            return;
-        }
-
-        var stats = PromotionWorkflowService.GetAudienceStats(Data, promotion, DateTime.Today);
-        var recipients = PromotionWorkflowService.RemainingSmsRecipients(Data, promotion, DateTime.Today);
-        if (recipients.Count == 0)
-        {
-            var message = stats.ValidPhoneCount == 0
-                ? "No consented clients with valid phone numbers match this audience segment."
-                : $"All {stats.ValidPhoneCount} eligible SMS recipient{(stats.ValidPhoneCount == 1 ? " has" : "s have")} already been recorded as contacted for this campaign.";
-            ShowEmailNotice(message, MessageBoxImage.Information);
-            return;
-        }
-
-        var batches = recipients.Chunk(25).ToArray();
-        var choices = Enumerable.Range(1, batches.Length).Select(x => $"Batch {x} of {batches.Length} ({batches[x - 1].Length} recipients)").ToArray();
-        var dialog = new RecordDialog(this, "Prepare consented SMS batch", "Copy a deduplicated recipient list and message for your approved SMS provider, then confirm only after sending.",
-            [new("batch", "Recipient batch", FieldKind.Choice, choices[0], choices, SpanColumns: true)], "Copy SMS handoff");
-        if (dialog.ShowModal() != true) return;
-        var index = Array.IndexOf(choices, dialog.Text("batch"));
-        if (index < 0) return;
-        var batch = batches[index];
-        var handoff = $"Recipients:\r\n{string.Join("\r\n", batch.Select(x => $"{x.Phone.Trim()} — {x.ClientName}"))}\r\n\r\nMessage:\r\n{ClientEmailService.PromotionSmsMessage(promotion)}";
-        try
-        {
-            Clipboard.SetText(handoff);
-            var sent = MessageBox.Show(this, "The SMS recipient list and message were copied. After sending them through your approved provider, choose Yes to record this batch as reached.",
-                "Confirm campaign delivery", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (sent != MessageBoxResult.Yes) return;
-            var added = PromotionWorkflowService.RecordContactedClients(promotion, batch.Select(x => x.Id));
-            _selectedPromotionId = promotion.Id;
-            PersistAndRefresh("promotions", "message", "Campaign SMS batch recorded", $"{promotion.Name} · {added} clients reached");
-        }
-        catch (System.Runtime.InteropServices.ExternalException)
-        {
-            ShowEmailNotice("Windows could not copy the SMS handoff. Try again after closing another clipboard application.", MessageBoxImage.Error);
-        }
     }
 
     private async void OpenFeedbackEmail(FeedbackRecord? feedback)

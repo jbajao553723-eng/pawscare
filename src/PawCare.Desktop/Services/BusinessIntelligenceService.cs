@@ -52,6 +52,55 @@ public sealed record BusinessKpi(
     BusinessKpiStatus Status,
     int SampleSize);
 
+public sealed record ClientRetentionRow(
+    string ClientId,
+    string ClientName,
+    string PetName,
+    string Species,
+    string Status,
+    int VisitCount,
+    DateTime? LastVisitDate,
+    DateTime? NextVisitDate,
+    string Contact,
+    string RecommendedAction,
+    decimal TotalSpent = 0m,
+    int PromoRedemptions = 0)
+{
+    public string LastVisitDisplay => LastVisitDate?.ToString("MMM d, yyyy") ?? "No visit yet";
+    public string NextVisitDisplay => NextVisitDate?.ToString("MMM d, yyyy") ?? "None booked";
+    public string TotalSpentDisplay => $"₱{TotalSpent:N2}";
+}
+
+public sealed record ClientRetentionSummary(
+    int TotalClients,
+    int ReturningRegulars,
+    int RecentSingleVisit,
+    int DueForReturn,
+    int NeverVisited,
+    double RetentionRate,
+    IReadOnlyList<ClientRetentionRow> Rows);
+
+public sealed record BiDrillDownRow(
+    string Col1,
+    string Col2,
+    string Col3,
+    string Col4,
+    string Col5);
+
+public sealed record BiDrillDownResult(
+    string ChartTitle,
+    string SliceLabel,
+    string Summary,
+    string ActionTip,
+    string TargetPage,
+    string TargetPageLabel,
+    string Header1,
+    string Header2,
+    string Header3,
+    string Header4,
+    string Header5,
+    IReadOnlyList<BiDrillDownRow> Rows);
+
 public static class BusinessIntelligenceService
 {
     public static IReadOnlyList<BusinessIntelligenceChart> Build(ClinicData data, bool includesPromotions, DateTime asOfDate)
@@ -61,11 +110,11 @@ public static class BusinessIntelligenceService
             ?
             [
                 CampaignReachAndClaims(data),
-                CampaignApprovalPipeline(data),
                 AudiencePerformance(data),
                 CampaignChannelEffectiveness(data),
                 ClientExperience(data),
-                CampaignConversion(data)
+                CampaignConversion(data),
+                ClientRetention(data, today)
             ]
             :
             [
@@ -74,8 +123,112 @@ public static class BusinessIntelligenceService
                 ServiceDemand(data),
                 InquiryBacklog(data),
                 ChannelEffectiveness(data),
-                ClientExperience(data)
+                ClientExperience(data),
+                ClientRetention(data, today)
             ];
+    }
+
+    public static ClientRetentionSummary AnalyzeClientRetention(ClinicData data, DateTime asOfDate)
+    {
+        var today = asOfDate.Date;
+        var rows = new List<ClientRetentionRow>();
+
+        foreach (var client in data.Clients)
+        {
+            var clientVisits = data.Appointments
+                .Where(x => x.Status != "Cancelled"
+                    && (string.Equals(x.ClientId, client.Id, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(x.ClientName, client.ClientName, StringComparison.OrdinalIgnoreCase)))
+                .Select(x => x.Date.Date)
+                .ToList();
+
+            var clientBills = data.Billing
+                .Where(x => x.PaymentStatus is "Paid" or "Partial"
+                    && (string.Equals(x.ClientId, client.Id, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(x.ClientName, client.ClientName, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+
+            var visitDates = new HashSet<DateTime>(clientVisits);
+            foreach (var bill in clientBills)
+                visitDates.Add(bill.Date.Date);
+            if (client.LastVisit.HasValue)
+                visitDates.Add(client.LastVisit.Value.Date);
+
+            var totalSpent = clientBills.Sum(x => x.FinalAmount);
+            var promoRedemptions = clientBills.Count(x => !string.IsNullOrWhiteSpace(x.PromotionId));
+
+            var visitCount = visitDates.Count;
+            DateTime? lastVisit = visitDates.Where(d => d <= today).OrderByDescending(d => d).Cast<DateTime?>().FirstOrDefault();
+            DateTime? nextVisit = clientVisits.Where(d => d > today).OrderBy(d => d).Cast<DateTime?>().FirstOrDefault();
+            var hasRecentVisit = lastVisit.HasValue && (today - lastVisit.Value).TotalDays <= 90;
+
+            string status;
+            string recommendedAction;
+            if (visitCount == 0)
+            {
+                status = "Never visited yet";
+                recommendedAction = "Reach out with a warm welcome and help book their first visit.";
+            }
+            else if (!nextVisit.HasValue && !hasRecentVisit)
+            {
+                status = "Due for return (90+d)";
+                recommendedAction = "Send a check-in email or wellness reminder to invite them back.";
+            }
+            else if (visitCount >= 2)
+            {
+                status = "Returning regular";
+                recommendedAction = nextVisit.HasValue
+                    ? $"Upcoming visit on {nextVisit.Value:MMM d} — keep up the great care."
+                    : "Loyal returning pet owner — schedule their next preventive checkup.";
+            }
+            else
+            {
+                status = "Recent single visit";
+                recommendedAction = "Follow up after their first visit to turn them into a returning regular.";
+            }
+
+            var contact = !string.IsNullOrWhiteSpace(client.Email) ? client.Email.Trim() : client.Phone.Trim();
+            rows.Add(new ClientRetentionRow(
+                client.Id,
+                client.ClientName,
+                client.PetName,
+                client.Species,
+                status,
+                visitCount,
+                lastVisit,
+                nextVisit,
+                string.IsNullOrWhiteSpace(contact) ? "No contact info" : contact,
+                recommendedAction,
+                totalSpent,
+                promoRedemptions));
+        }
+
+        var orderedRows = rows
+            .OrderBy(x => x.Status switch
+            {
+                "Due for return (90+d)" => 0,
+                "Never visited yet" => 1,
+                "Recent single visit" => 2,
+                _ => 3
+            })
+            .ThenBy(x => x.LastVisitDate ?? DateTime.MinValue)
+            .ThenBy(x => x.ClientName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var returning = orderedRows.Count(x => x.Status == "Returning regular");
+        var recentSingle = orderedRows.Count(x => x.Status == "Recent single visit");
+        var dueForReturn = orderedRows.Count(x => x.Status == "Due for return (90+d)");
+        var neverVisited = orderedRows.Count(x => x.Status == "Never visited yet");
+        var retentionRate = Percentage(returning + recentSingle, orderedRows.Length);
+
+        return new ClientRetentionSummary(
+            orderedRows.Length,
+            returning,
+            recentSingle,
+            dueForReturn,
+            neverVisited,
+            retentionRate,
+            orderedRows);
     }
 
     public static IReadOnlyList<BusinessKpi> BuildKpis(ClinicData data, bool includesPromotions, DateTime asOfDate)
@@ -107,12 +260,12 @@ public static class BusinessIntelligenceService
 
         return
         [
-            HigherKpi("Campaign conversion", conversion, 10, "%", "Claims / reached clients x 100", totalReach, "All recorded campaigns"),
-            HigherKpi("Consented audience reached", coverage, 60, "%", "Unique consented clients contacted / consented clients x 100", consentedClients.Count, "Current client directory"),
-            HigherKpi("Verified claims", totalClaims, 20, "", "Sum of verified campaign claims", data.Promotions.Count, "All recorded campaigns", "0"),
-            HigherKpi("Active approved campaigns", active, 1, "", "Approved campaigns active today", data.Promotions.Count, $"As of {today:MMM d, yyyy}", "0"),
-            LowerKpi("Approval turnaround", approvalHours, 24, " hrs", "Average time from submission to approval", approvals.Length, "Approved campaigns", "0.0"),
-            HigherKpi("Client satisfaction", satisfaction, 4, "/5", "Average recorded feedback rating", data.Feedback.Count, "All feedback responses", "0.0")
+            HigherKpi("Campaign conversion", conversion, 10, "%", "Out of every 100 pet owners messaged, how many actually used the promo.", totalReach, "All clinic promos"),
+            HigherKpi("Consented audience reached", coverage, 60, "%", "Share of opted-in pet owners who have been sent at least one promo.", consentedClients.Count, "Clients who agreed to promos"),
+            HigherKpi("Verified claims", totalClaims, 20, "", "Total number of times pet owners claimed a promo at the clinic.", data.Promotions.Count, "All clinic promos", "0"),
+            HigherKpi("Active approved campaigns", active, 1, "", "Approved promos currently running and ready to send today.", data.Promotions.Count, $"As of {today:MMM d, yyyy}", "0"),
+            LowerKpi("Approval turnaround", approvalHours, 24, " hrs", "Average hours it takes the owner/admin to approve a submitted promo.", approvals.Length, "Approved promos", "0.0"),
+            HigherKpi("Client satisfaction", satisfaction, 4, "/5", "Average star rating pet owners gave the clinic in feedback.", data.Feedback.Count, "All client feedback", "0.0")
         ];
     }
 
@@ -127,12 +280,12 @@ public static class BusinessIntelligenceService
 
         return
         [
-            HigherKpi("Inquiry resolution", resolution, 80, "%", "Resolved and closed inquiries / all inquiries x 100", data.Inquiries.Count, "All inquiry records"),
-            HigherKpi("Appointment completion", completion, 75, "%", "Completed appointments / all appointments x 100", data.Appointments.Count, "All appointment records"),
-            HigherKpi("Client satisfaction", satisfaction, 4, "/5", "Average recorded feedback rating", data.Feedback.Count, "All feedback responses", "0.0"),
-            HigherKpi("Upcoming visits", nextThirtyDays, 1, "", "Non-cancelled visits in the next 30 days", data.Appointments.Count, $"{today:MMM d} - {today.AddDays(30):MMM d, yyyy}", "0"),
-            LowerKpi("Open inquiries", openInquiries, 10, "", "Inquiries not resolved or closed", data.Inquiries.Count, "Current inquiry queue", "0"),
-            HigherKpi("Active client profiles", data.Clients.Count, 1, "", "Count of active client profiles", data.Clients.Count, "Current client directory", "0")
+            HigherKpi("Inquiry resolution", resolution, 80, "%", "Share of client questions that the staff have already answered and closed.", data.Inquiries.Count, "All client inquiries"),
+            HigherKpi("Appointment completion", completion, 75, "%", "Share of booked pet visits that were successfully completed.", data.Appointments.Count, "All booked appointments"),
+            HigherKpi("Client satisfaction", satisfaction, 4, "/5", "Average star rating pet owners gave the clinic in feedback.", data.Feedback.Count, "All client feedback", "0.0"),
+            HigherKpi("Upcoming visits", nextThirtyDays, 1, "", "Booked pet appointments coming up in the next 30 days (not cancelled).", data.Appointments.Count, $"{today:MMM d} - {today.AddDays(30):MMM d, yyyy}", "0"),
+            LowerKpi("Open inquiries", openInquiries, 10, "", "Client questions still waiting for a reply or follow-up.", data.Inquiries.Count, "Current open questions", "0"),
+            HigherKpi("Active client profiles", data.Clients.Count, 1, "", "Total pet owners currently registered in the clinic.", data.Clients.Count, "Registered pet owners", "0")
         ];
     }
 
@@ -166,19 +319,19 @@ public static class BusinessIntelligenceService
         var peak = points.OrderByDescending(x => x.PrimaryValue).First();
         return new BusinessIntelligenceChart(
             "Appointment demand trend",
-            $"Weekly booked visits from {start:MMM d} to {start.AddDays(62):MMM d, yyyy}",
-            "When will the clinic face its highest scheduled demand?",
+            $"Weekly booked pet visits from {start:MMM d} to {start.AddDays(62):MMM d, yyyy}",
+            "Which weeks will the clinic be busiest?",
             "Booked visits", "", "visits", BusinessChartType.Line, points,
             data.Appointments.Count,
-            peak.PrimaryValue == 0 ? "No appointment demand is recorded in the nine-week planning window."
-                : $"The week of {peak.Label} carries the peak load at {peak.PrimaryValue:0} booked visits.",
-            peak.PrimaryValue == 0 ? "Begin recording appointment dates to establish a capacity baseline."
-                : $"Review front-desk and clinical coverage before the week of {peak.Label}; compare staffing with the {peak.PrimaryValue:0}-visit load.",
-            "Appointments.Date and Appointments.Status",
-            "Forecasts short-term clinic load so leadership can adjust veterinarian schedules and prevent wait-time complaints before peak weeks arrive.",
-            "Manager & Admin/Owner",
-            "Act when any upcoming week exceeds average weekly load by 25% or more.",
-            "Weekly count of appointments where Status != Cancelled across a 9-week window.");
+            peak.PrimaryValue == 0 ? "No appointments are scheduled in this 9-week period yet."
+                : $"The busiest week is {peak.Label} with {peak.PrimaryValue:0} booked pet visits.",
+            peak.PrimaryValue == 0 ? "Start booking appointments with dates so you can see busy weeks ahead of time."
+                : $"Make sure enough vets and front-desk staff are scheduled for the week of {peak.Label} so pet owners do not wait too long.",
+            "Clinic appointment schedule",
+            "Helps the clinic owner and manager spot busy weeks early so staff and vet schedules are ready and wait times stay short.",
+            "Manager & Owner",
+            "Check staffing whenever an upcoming week is much busier than usual.",
+            "Counts every booked pet visit each week (cancelled visits are not counted).");
     }
 
     private static BusinessIntelligenceChart AppointmentPipeline(ClinicData data)
@@ -186,50 +339,50 @@ public static class BusinessIntelligenceService
         string[] statuses = ["Scheduled", "Confirmed", "Checked in", "Pending", "Completed", "Cancelled"];
         var points = statuses.Select(status => new BusinessIntelligencePoint(status,
             data.Appointments.Count(x => string.Equals(x.Status, status, StringComparison.OrdinalIgnoreCase)),
-            Detail: $"Appointments currently marked {status.ToLowerInvariant()}")).ToArray();
+            Detail: $"Visits currently marked {status.ToLowerInvariant()}")).ToArray();
         var total = data.Appointments.Count;
         var completed = data.Appointments.Count(x => x.Status == "Completed");
         var cancelled = data.Appointments.Count(x => x.Status == "Cancelled");
         var completionRate = Percentage(completed, total);
         return new BusinessIntelligenceChart(
             "Appointment pipeline",
-            "Current appointment distribution by operational status",
-            "Where are visits accumulating or dropping out of the care journey?",
-            "Appointments", "", "records", BusinessChartType.Column, points, total,
-            total == 0 ? "No appointment pipeline is available yet."
-                : $"Completed visits represent {completionRate:0}% of all records; {cancelled} {(cancelled == 1 ? "visit is" : "visits are")} cancelled.",
-            total == 0 ? "Record appointment status changes so the team can measure throughput."
-                : "Prioritize Pending and Scheduled records for confirmation, then investigate cancellation reasons outside this report when the count rises.",
-            "Appointments.Status",
-            "Exposes front-desk confirmation bottlenecks and cancellation leakage so scheduled visits convert into completed clinical care.",
+            "Where all booked appointments currently stand",
+            "Are booked visits finishing smoothly, or getting stuck and cancelled?",
+            "Visits", "", "visits", BusinessChartType.Column, points, total,
+            total == 0 ? "No appointments have been recorded yet."
+                : $"{completionRate:0}% of booked visits are completed, and {cancelled} {(cancelled == 1 ? "visit was" : "visits were")} cancelled.",
+            total == 0 ? "Keep updating appointment statuses so you can track how smoothly visits finish."
+                : "Follow up on Pending and Scheduled bookings to confirm them, and check why clients cancelled if cancellations grow.",
+            "Clinic appointment statuses",
+            "Shows if appointments are sitting unconfirmed or getting cancelled, helping the team reduce no-shows and keep the schedule full.",
             "Manager",
-            "Act if completion rate < 75% or Pending/Cancelled visits exceed 20% of total bookings.",
-            "Count of appointments grouped by Status (Scheduled, Confirmed, Checked in, Pending, Completed, Cancelled).");
+            "Follow up if fewer than 75% of visits finish or if Pending/Cancelled visits grow past 20%.",
+            "Counts how many appointments are in each status (Scheduled, Confirmed, Checked in, Pending, Completed, Cancelled).");
     }
 
     private static BusinessIntelligenceChart ServiceDemand(ClinicData data)
     {
         var points = data.Appointments
             .GroupBy(x => string.IsNullOrWhiteSpace(x.Service) ? "Unspecified" : x.Service)
-            .Select(group => new BusinessIntelligencePoint(group.Key, group.Count(), Detail: $"{group.Count()} appointments"))
+            .Select(group => new BusinessIntelligencePoint(group.Key, group.Count(), Detail: $"{group.Count()} booked visits"))
             .OrderByDescending(x => x.PrimaryValue).ThenBy(x => x.Label)
             .Take(6).ToArray();
         var leader = points.FirstOrDefault();
         var share = leader is null ? 0 : Percentage(leader.PrimaryValue, data.Appointments.Count);
         return new BusinessIntelligenceChart(
             "Service demand portfolio",
-            "Top six services by booked appointment volume",
-            "Which services drive the greatest share of clinic demand?",
-            "Appointments", "", "bookings", BusinessChartType.HorizontalBar, points, data.Appointments.Count,
-            leader is null ? "No service demand has been recorded."
-                : $"{leader.Label} leads demand with {leader.PrimaryValue:0} bookings, or {share:0}% of appointment volume.",
-            leader is null ? "Capture a service on every appointment to make demand planning possible."
-                : $"Protect capacity and supplies for {leader.Label}; use the remaining service mix to balance veterinarian schedules.",
-            "Appointments.Service",
-            "Identifies core revenue- and visit-driving clinical services so room allocation, veterinarian time, and supplies match real client demand.",
-            "Manager & Admin/Owner",
-            "Act when top two services exceed 60% of volume (protect capacity) or preventive services trail wellness targets.",
-            "Appointment count grouped by Service, ranked descending (top 6).");
+            "Most requested clinic services (top 6)",
+            "Which veterinary services do pet owners book the most?",
+            "Visits", "", "visits", BusinessChartType.HorizontalBar, points, data.Appointments.Count,
+            leader is null ? "No clinic services have been booked yet."
+                : $"{leader.Label} is the most booked service with {leader.PrimaryValue:0} visits ({share:0}% of all bookings).",
+            leader is null ? "Pick a service for every booked visit so you can see what pet owners need most."
+                : $"Keep enough time slots and supplies ready for {leader.Label}, and promote slower preventive services if needed.",
+            "Booked appointment services",
+            "Shows which services bring the most pets through the door so the owner can plan supplies, rooms, and vet schedules wisely.",
+            "Manager & Owner",
+            "Watch closely if 1 or 2 services take up most of the schedule so supplies and vet slots never run short.",
+            "Counts how many visits were booked for each clinic service (top 6 shown).");
     }
 
     private static BusinessIntelligenceChart InquiryBacklog(ClinicData data)
@@ -240,7 +393,7 @@ public static class BusinessIntelligenceService
             {
                 var open = group.Count(x => !IsClosed(x.Status));
                 var resolved = group.Count() - open;
-                return new BusinessIntelligencePoint(group.Key, open, resolved, $"{open} open · {resolved} resolved");
+                return new BusinessIntelligencePoint(group.Key, open, resolved, $"{open} still open · {resolved} answered");
             })
             .OrderByDescending(x => x.PrimaryValue).ThenByDescending(x => x.SecondaryValue)
             .Take(6).ToArray();
@@ -248,18 +401,18 @@ public static class BusinessIntelligenceService
         var totalOpen = points.Sum(x => x.PrimaryValue);
         return new BusinessIntelligenceChart(
             "Inquiry backlog by category",
-            "Open versus resolved demand across the six largest inquiry themes",
-            "Which client needs are creating the largest unresolved workload?",
-            "Open", "Resolved", "inquiries", BusinessChartType.StackedHorizontal, points, data.Inquiries.Count,
-            risk is null ? "No inquiry workload has been recorded."
-                : $"{risk.Label} has the largest visible backlog at {risk.PrimaryValue:0} open inquiries; the displayed categories contain {totalOpen:0} open items.",
-            risk is null ? "Classify inquiries consistently to establish a service-demand baseline."
-                : $"Assign ownership and a response date to the oldest {risk.Label.ToLowerInvariant()} inquiries first.",
-            "Inquiries.Category and Inquiries.Status",
-            "Prevents unanswered client leads and post-visit questions from slipping through the cracks by exposing where unresolved inquiry debt is building.",
+            "Unanswered vs. answered client questions by topic",
+            "Which client questions are piling up and still waiting for a reply?",
+            "Still open", "Answered", "questions", BusinessChartType.StackedHorizontal, points, data.Inquiries.Count,
+            risk is null ? "No client inquiries have been logged yet."
+                : $"{risk.Label} has the most unanswered questions ({risk.PrimaryValue:0} open); there are {totalOpen:0} open questions shown here.",
+            risk is null ? "Log every client question with a topic so nothing gets forgotten."
+                : $"Have staff reply to the oldest open {risk.Label.ToLowerInvariant()} questions first and set a clear follow-up date.",
+            "Client inquiry log",
+            "Makes sure potential new clients and pet owners with care questions never get ignored or forgotten.",
             "Manager",
-            "Act when any category has > 3 open inquiries or total open inquiries exceed 10.",
-            "Open = Inquiries not Resolved/Closed; Resolved = Inquiries marked Resolved/Closed, grouped by Category.");
+            "Step in when any topic has more than 3 open questions or total open questions pass 10.",
+            "Compares unanswered questions against answered ones for each topic.");
     }
 
     private static BusinessIntelligenceChart ChannelEffectiveness(ClinicData data)
@@ -270,25 +423,25 @@ public static class BusinessIntelligenceService
             {
                 var resolved = group.Count(x => IsClosed(x.Status));
                 var rate = Percentage(resolved, group.Count());
-                return new BusinessIntelligencePoint(group.Key, rate, Detail: $"{resolved} resolved of {group.Count()} received");
+                return new BusinessIntelligencePoint(group.Key, rate, Detail: $"{resolved} answered out of {group.Count()} received");
             })
             .OrderByDescending(x => x.PrimaryValue).ThenBy(x => x.Label)
             .ToArray();
         var best = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Inquiry channel effectiveness",
-            "Resolution rate by client contact source",
-            "Which intake channels are converting incoming questions into resolved outcomes?",
-            "Resolution rate", "", "%", BusinessChartType.HorizontalBar, points, data.Inquiries.Count,
-            best is null ? "No channel effectiveness data is available."
-                : $"{best.Label} currently has the highest recorded resolution rate at {best.PrimaryValue:0}% ({best.Detail}).",
-            best is null ? "Capture both inquiry channel and final status for every client contact."
-                : $"Review the response practice used for {best.Label} and adapt it to lower-performing channels without assuming channel alone caused the result.",
-            "Inquiries.Channel and Inquiries.Status",
-            "Highlights slow or neglected intake channels (Phone, Website, Messenger, Walk-in) so front-desk response standards stay consistent everywhere.",
+            "How often staff finish answering questions from each source",
+            "Where do client questions come from, and which ones get answered fastest?",
+            "Answered rate", "", "%", BusinessChartType.HorizontalBar, points, data.Inquiries.Count,
+            best is null ? "No inquiry source data is available yet."
+                : $"{best.Label} has the best answer rate at {best.PrimaryValue:0}% ({best.Detail}).",
+            best is null ? "Record where each client question came from (Phone, Email, Website, Walk-in)."
+                : $"Use the same quick reply habits from {best.Label} on any slower channels so no client is left waiting.",
+            "Client inquiry sources",
+            "Spots if questions coming from a specific source (like Website or Messenger) are getting missed compared to walk-ins or calls.",
             "Manager",
-            "Act when any active intake channel falls below the 80% resolution benchmark.",
-            "Resolution rate = (Resolved + Closed inquiries / Total inquiries in channel) x 100.",
+            "Review staff follow-up if any active source drops below an 80% answer rate.",
+            "Percentage of client questions from each source that have been answered and closed.",
             80);
     }
 
@@ -300,49 +453,25 @@ public static class BusinessIntelligenceService
             .ThenBy(x => x.Name)
             .Take(6)
             .Select(x => new BusinessIntelligencePoint(x.Name, Math.Max(0, x.Reach - x.Claims), x.Claims,
-                $"{x.Reach} reached · {x.Claims} verified claims · {Percentage(x.Claims, x.Reach):0.0}% conversion · {x.Status}"))
+                $"{x.Reach} messaged · {x.Claims} used promo · {Percentage(x.Claims, x.Reach):0.0}% used it · {x.Status}"))
             .ToArray();
         var totalReach = data.Promotions.Sum(x => x.Reach);
         var totalClaims = data.Promotions.Sum(x => x.Claims);
         var portfolioRate = Percentage(totalClaims, totalReach);
         return new BusinessIntelligenceChart(
             "Campaign reach and claims",
-            "Delivered reach split into unclaimed reach and verified claims (proportional to volume)",
-            "How much recorded campaign reach has progressed to a verified clinic claim?",
-            "Unclaimed reach", "Verified claims", "clients", BusinessChartType.StackedHorizontal, points, data.Promotions.Count,
-            totalReach == 0 ? "No campaign delivery has been recorded yet."
-                : $"The promotion portfolio has reached {totalReach:N0} clients and produced {totalClaims:N0} verified claims ({portfolioRate:0.0}% overall claim rate).",
-            totalReach == 0 ? "Prepare a consented audience and record each delivery before judging campaign performance."
-                : "Review campaigns with high unclaimed reach first; refine the offer value, audience fit, or follow-up reminder before expanding delivery.",
-            "Promotions.Reach, Promotions.Claims and Promotions.Status",
-            "Measures funnel scale and leakage per campaign so leadership does not confuse high message volume with real clinic visits and redemptions.",
-            "Manager & Admin/Owner",
-            "Act when a delivered campaign has > 90% unclaimed reach (conversion < 10%) or high reach with zero claims.",
-            "Unclaimed reach = Reach - Claims; Verified claims = Claims (bar length scaled to total Reach).");
-    }
-
-    private static BusinessIntelligenceChart CampaignApprovalPipeline(ClinicData data)
-    {
-        string[] stages = ["Draft", "Needs review", "Approved", "Rejected"];
-        var points = stages.Select(stage => new BusinessIntelligencePoint(stage,
-            data.Promotions.Count(x => string.Equals(x.Approval, stage, StringComparison.OrdinalIgnoreCase)),
-            Detail: $"Campaigns with {stage.ToLowerInvariant()} approval state")).ToArray();
-        var waiting = data.Promotions.Count(x => x.Approval == "Needs review");
-        var rejected = data.Promotions.Count(x => x.Approval == "Rejected");
-        return new BusinessIntelligenceChart(
-            "Campaign approval pipeline",
-            "Current campaign count by governance approval state",
-            "Where are promotional campaigns waiting in the administrator approval workflow?",
-            "Campaigns", "", "records", BusinessChartType.Column, points, data.Promotions.Count,
-            data.Promotions.Count == 0 ? "No campaign approval records are available."
-                : $"{waiting} campaign{(waiting == 1 ? " is" : "s are")} waiting for administrator review; {rejected} {(rejected == 1 ? "requires" : "require")} front-desk revision.",
-            waiting == 0 ? "Keep the approval record complete before every campaign launch."
-                : "Review the oldest submitted campaign first within 24 hours and record either approval or a specific change request.",
-            "Promotions.Approval, Promotions.SubmittedUtc and Promotions.ApprovedUtc",
-            "Enforces pre-launch compliance governance and surfaces approval bottlenecks before seasonal promotional windows expire.",
-            "Admin/Owner",
-            "Act when any campaign waits > 24 hours in Needs review or when Rejected drafts remain unrevised.",
-            "Count of Promotions grouped by Approval stage (Draft, Needs review, Approved, Rejected).");
+            "How many pet owners received each promo vs. how many actually used it",
+            "Are the pet owners we message actually coming in to use our promos?",
+            "Did not claim yet", "Used the promo", "pet owners", BusinessChartType.StackedHorizontal, points, data.Promotions.Count,
+            totalReach == 0 ? "No promos have been sent to pet owners yet."
+                : $"So far, {totalReach:N0} pet owners received your promos and {totalClaims:N0} came in to claim them ({portfolioRate:0.0}% overall).",
+            totalReach == 0 ? "Send your first approved promo to opted-in pet owners to start seeing results."
+                : "Look at promos where many people were messaged but few claimed — try a clearer discount, better timing, or a reminder email.",
+            "Clinic promo tracking",
+            "Sending lots of emails doesn't help if nobody claims the offer. This shows the real number of pet owners who took action.",
+            "Manager & Owner",
+            "Rethink the offer if fewer than 1 in 10 messaged pet owners (10%) claim the promo.",
+            "Shows total pet owners messaged for each promo, split into those who claimed it and those who haven't yet.");
     }
 
     private static BusinessIntelligenceChart AudiencePerformance(ClinicData data)
@@ -354,7 +483,7 @@ public static class BusinessIntelligenceService
                 var reach = group.Sum(x => x.Reach);
                 var claims = group.Sum(x => x.Claims);
                 return new BusinessIntelligencePoint(group.Key, Math.Max(0, reach - claims), claims,
-                    $"{reach} reached · {claims} claims · {Percentage(claims, reach):0.0}% conversion");
+                    $"{reach} messaged · {claims} used promo · {Percentage(claims, reach):0.0}% claim rate");
             })
             .OrderByDescending(x => x.SecondaryValue)
             .ThenByDescending(x => x.PrimaryValue)
@@ -364,18 +493,18 @@ public static class BusinessIntelligenceService
         var leader = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Audience segment performance",
-            "Reach and verified claims grouped by consented pet-owner segment",
-            "Which consented audience segments are producing the most verified claims?",
-            "Unclaimed reach", "Verified claims", "clients", BusinessChartType.StackedHorizontal, points, data.Promotions.Count,
-            leader is null ? "No audience performance is available yet."
-                : $"{leader.Label} leads recorded claim volume at {leader.SecondaryValue:0} verified claims ({leader.Detail}).",
-            leader is null ? "Assign a defined audience to each campaign and record delivery results."
-                : $"Prioritize targeted offers for {leader.Label}, and test tailored recall messaging for segments with lower claim share.",
-            "Promotions.Audience, Promotions.Reach and Promotions.Claims",
-            "Validates targeting precision across consented client cohorts so the clinic avoids over-messaging unresponsive segments and respects opt-in fatigue.",
-            "Manager & Admin/Owner",
-            "Act when a targeted segment converts below 10% after reaching >= 25 clients or lags the top segment by > 5 percentage points.",
-            "Per Audience: Unclaimed = Sum(Reach) - Sum(Claims); Verified = Sum(Claims); Conversion = Sum(Claims)/Sum(Reach) x 100.");
+            "Which groups of pet owners respond best to your promos",
+            "Which pet-owner groups (like senior pets or new puppies) claim the most offers?",
+            "Did not claim yet", "Used the promo", "pet owners", BusinessChartType.StackedHorizontal, points, data.Promotions.Count,
+            leader is null ? "No pet-owner group results are recorded yet."
+                : $"{leader.Label} responds the best so far with {leader.SecondaryValue:0} verified promo claims ({leader.Detail}).",
+            leader is null ? "Pick a target pet group when creating promos so you can see who responds best."
+                : $"Keep sending relevant offers to {leader.Label}, and test simpler or more helpful offers for quieter groups.",
+            "Promo target groups",
+            "Helps you send the right offer to the right pet owners instead of emailing everyone with offers that don't fit their pets.",
+            "Manager & Owner",
+            "Adjust the message or discount if a group claims less than 10% after reaching at least 25 pet owners.",
+            "Adds up how many pet owners in each group received a promo and how many claimed it.");
     }
 
     private static BusinessIntelligenceChart CampaignChannelEffectiveness(ClinicData data)
@@ -387,7 +516,7 @@ public static class BusinessIntelligenceService
                 var reach = group.Sum(x => x.Reach);
                 var claims = group.Sum(x => x.Claims);
                 return new BusinessIntelligencePoint(group.Key, Percentage(claims, reach),
-                    Detail: $"{claims} claims from {reach} reached across {group.Count()} campaign{(group.Count() == 1 ? "" : "s")}");
+                    Detail: $"{claims} claimed out of {reach} messaged across {group.Count()} promo{(group.Count() == 1 ? "" : "s")}");
             })
             .OrderByDescending(x => x.PrimaryValue)
             .ThenBy(x => x.Label)
@@ -395,18 +524,18 @@ public static class BusinessIntelligenceService
         var leader = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Campaign channel effectiveness",
-            "Portfolio claim conversion rate by delivery channel (target >= 10%)",
-            "Which delivery channels convert recorded reach into verified clinic claims?",
+            "How well your Gmail / email promos turn into real clinic visits (goal: 10% or higher)",
+            "Are our Gmail promo messages bringing pet owners back to the clinic?",
             "Claim rate", "", "%", BusinessChartType.HorizontalBar, points, data.Promotions.Count,
-            leader is null ? "No campaign channel performance is available."
-                : $"{leader.Label} has the highest recorded claim rate at {leader.PrimaryValue:0.0}% ({leader.Detail}).",
-            leader is null ? "Record a channel, reached count, and claims for every campaign."
-                : $"Allocate primary outreach to {leader.Label} and audit copy or timing on any channel below the 10% benchmark.",
-            "Promotions.Channel, Promotions.Reach and Promotions.Claims",
-            "Guides outreach channel selection (SMS, Email, or SMS + Email) using verified redemption rates instead of guesswork or staff preference.",
-            "Manager & Admin/Owner",
-            "Act when any active delivery channel falls below the 10% claim conversion target.",
-            "Channel claim rate = (Sum(Claims) / Sum(Reach)) x 100 grouped by Promotions.Channel.",
+            leader is null ? "No promo delivery results are recorded yet."
+                : $"{leader.Label} promos have a {leader.PrimaryValue:0.0}% claim rate ({leader.Detail}).",
+            leader is null ? "Send approved Gmail promos and log claims to see how well your emails work."
+                : $"If the claim rate drops below 10%, try shorter email subjects, clearer expiry dates, or sending closer to payday/weekends.",
+            "Gmail promo results",
+            "Shows whether your Gmail outreach is actually bringing pets into the clinic instead of just sitting unread in inboxes.",
+            "Manager & Owner",
+            "Review your email wording and timing whenever the claim rate drops below 10%.",
+            "Out of every 100 pet owners emailed, how many came in and claimed the promo.",
             10);
     }
 
@@ -415,25 +544,25 @@ public static class BusinessIntelligenceService
         var points = data.Promotions
             .Where(x => x.Reach > 0 || x.Claims > 0)
             .Select(x => new BusinessIntelligencePoint(x.Name, x.Reach == 0 ? 0 : x.Claims / (double)x.Reach * 100,
-                Detail: $"{x.Claims} claims from {x.Reach} reached · {x.OfferValue} · {x.Channel}"))
+                Detail: $"{x.Claims} claimed out of {x.Reach} messaged · {x.OfferValue}"))
             .OrderByDescending(x => x.PrimaryValue).ThenBy(x => x.Label)
             .Take(6).ToArray();
         var leader = points.FirstOrDefault();
         var belowTarget = points.Count(x => x.PrimaryValue < 10);
         return new BusinessIntelligenceChart(
             "Campaign conversion",
-            "Claim conversion rate (%) ranked by offer against the 10% efficiency benchmark",
-            "Which individual offers turn client reach into verified claims most efficiently?",
+            "Best-performing promo offers ranked by claim rate (goal: 10% or higher)",
+            "Which specific promo offer convinces the highest percentage of pet owners to visit?",
             "Claim rate", "", "%", BusinessChartType.HorizontalBar, points, data.Promotions.Count,
-            leader is null ? "No promotion has both reach tracking and a measurable campaign result yet."
-                : $"{leader.Label} leads offer efficiency at {leader.PrimaryValue:0.0}% ({leader.Detail}); {belowTarget} delivered offer{(belowTarget == 1 ? " is" : "s are")} below the 10% target.",
-            leader is null ? "Record audience reach and claims for each approved promotion before comparing performance."
-                : $"Replicate {leader.Label}'s offer structure and revise any campaign below 10% before repeating it.",
-            "Promotions.Reach, Promotions.Claims, Promotions.OfferValue and Promotions.Approval",
-            "Ranks offer efficiency independent of audience size (complementing Graph 1's raw volume) so small high-converting offers are identified and scaled.",
-            "Manager & Admin/Owner",
-            "Act when an active or completed offer scores below the 10% conversion benchmark.",
-            "Offer conversion rate = (Campaign Claims / Campaign Reach) x 100 for campaigns with Reach > 0.",
+            leader is null ? "No promo has recorded deliveries and claims yet."
+                : $"{leader.Label} is your strongest offer at {leader.PrimaryValue:0.0}% ({leader.Detail}); {belowTarget} promo{(belowTarget == 1 ? " is" : "s are")} below the 10% goal.",
+            leader is null ? "Track who received each promo and who claimed it so you can spot winning offers."
+                : $"Reuse the style of {leader.Label} for future promos, and tweak any offer below 10% before running it again.",
+            "Individual promo results",
+            "Even a small promo can be a big winner if a high percentage of people use it. This ranks which offers work best so you repeat your winners.",
+            "Manager & Owner",
+            "Improve the discount, wording, or target pet group for any offer scoring under 10%.",
+            "For each promo, the percentage of messaged pet owners who actually claimed the offer.",
             10);
     }
 
@@ -446,26 +575,243 @@ public static class BusinessIntelligenceService
                 var average = group.Average(x => x.Rating);
                 var open = group.Count(x => x.Status is "Open" or "Escalated");
                 return new BusinessIntelligencePoint(group.Key, average / 5d * 100,
-                    Detail: $"{average:0.0}/5 average · {group.Count()} case{(group.Count() == 1 ? "" : "s")} · {open} open");
+                    Detail: $"{average:0.0} out of 5 stars · {group.Count()} review{(group.Count() == 1 ? "" : "s")} · {open} still open");
             })
             .OrderBy(x => x.PrimaryValue).ThenBy(x => x.Label)
             .Take(6).ToArray();
         var weakest = points.FirstOrDefault();
         return new BusinessIntelligenceChart(
             "Client experience by category",
-            "Average feedback score normalized to a 100-point scale (target >= 80% / 4.0★)",
-            "Which service themes create churn risk and need immediate operational fixes?",
-            "Experience score", "", "%", BusinessChartType.HorizontalBar, points, data.Feedback.Count,
-            weakest is null ? "No client experience ratings are available."
-                : $"{weakest.Label} is the lowest-scoring recorded theme at {weakest.PrimaryValue:0}% ({weakest.Detail}).",
-            weakest is null ? "Collect structured feedback after completed visits to establish an experience baseline."
-                : $"Review open {weakest.Label.ToLowerInvariant()} cases first, resolve the recurring friction, and follow up before sending new offers.",
-            "Feedback.Category, Feedback.Rating and Feedback.Status",
-            "Acts as a retention guardrail: promotional outreach cannot sustain growth if service friction (e.g., billing or wait time) causes client churn.",
-            "Manager & Admin/Owner",
-            "Act immediately whenever any service category drops below 80% (4.0/5 average) or carries open escalations.",
-            "Experience score = (Average Rating in Category / 5.0) x 100, sorted lowest-first to surface risk.",
+            "How happy pet owners are with each part of the clinic (goal: 80% / 4.0 stars or higher)",
+            "What parts of the clinic experience are making pet owners unhappy?",
+            "Happiness score", "", "%", BusinessChartType.HorizontalBar, points, data.Feedback.Count,
+            weakest is null ? "No client ratings have been collected yet."
+                : $"{weakest.Label} currently has the lowest rating at {weakest.PrimaryValue:0}% ({weakest.Detail}).",
+            weakest is null ? "Ask pet owners for quick feedback after visits so you can catch problems early."
+                : $"Fix open {weakest.Label.ToLowerInvariant()} complaints first and follow up with unhappy clients before sending them new promos.",
+            "Client feedback & complaints",
+            "Discounts alone won't keep pet owners coming back if they had a bad experience with wait times, billing, or service. This shows what to fix first.",
+            "Manager & Owner",
+            "Fix the issue right away whenever any area drops below 80% (4.0 out of 5 stars) or has open complaints.",
+            "Turns average star ratings (out of 5) into a 0–100% happiness score, showing the lowest scores first.",
             80);
+    }
+
+    private static BusinessIntelligenceChart ClientRetention(ClinicData data, DateTime today)
+    {
+        var summary = AnalyzeClientRetention(data, today);
+        BusinessIntelligencePoint[] points =
+        [
+            new("Returning regular", summary.ReturningRegulars, Detail: "Visited 2+ times and active within 90 days or booked ahead"),
+            new("Recent single visit", summary.RecentSingleVisit, Detail: "Visited once in the last 90 days — ready for a follow-up"),
+            new("Due for return (90+d)", summary.DueForReturn, Detail: "Last visit was over 90 days ago with no upcoming appointment"),
+            new("Never visited yet", summary.NeverVisited, Detail: "Registered pet owner with no recorded visit yet")
+        ];
+        var atRisk = summary.DueForReturn + summary.NeverVisited;
+        var repeatRate = Percentage(summary.ReturningRegulars, summary.TotalClients);
+        var returningSpend = summary.Rows.Where(x => x.Status == "Returning regular").Sum(x => x.TotalSpent);
+        var spendNote = returningSpend > 0 ? $" Returning regulars have spent ₱{returningSpend:N0} in paid billing." : string.Empty;
+        return new BusinessIntelligenceChart(
+            "Client retention & repeat visits",
+            "How many pet owners keep coming back vs. who is overdue for a clinic visit",
+            "Are pet owners returning to our clinic, or are some slipping away?",
+            "Pet owners", "", "clients", BusinessChartType.Column, points, summary.TotalClients,
+            summary.TotalClients == 0
+                ? "No pet owner profiles are registered yet."
+                : $"{summary.RetentionRate:0}% of pet owners are active ({summary.ReturningRegulars} returning regular{(summary.ReturningRegulars == 1 ? "" : "s")}, {repeatRate:0}% repeat rate), while {atRisk} {(atRisk == 1 ? "needs" : "need")} a check-in.{spendNote}",
+            atRisk == 0
+                ? "Great client loyalty! Keep sending timely vaccination and annual wellness reminders."
+                : $"Click the overdue or single-visit bars above to see which pet owners to invite back with a friendly Gmail reminder.",
+            "Client profiles, appointments & billing",
+            "Keeping existing pet owners coming back is much easier and healthier for pets than constantly finding brand-new clients. This graph spots slipping clients early and tracks repeat spend.",
+            "Manager & Owner",
+            "Send check-in reminders whenever any pet owner goes past 90 days without a booking or repeat rate drops below 60%.",
+            "Groups every registered pet owner by visits, paid billing history, and how recently they visited.");
+    }
+
+    public static BiDrillDownResult BuildDrillDown(ClinicData data, string chartTitle, string sliceLabel, DateTime asOfDate)
+    {
+        var today = asOfDate.Date;
+
+        if (string.Equals(chartTitle, "Client retention & repeat visits", StringComparison.OrdinalIgnoreCase))
+        {
+            var retention = AnalyzeClientRetention(data, today);
+            var matched = retention.Rows
+                .Where(x => string.Equals(x.Status, sliceLabel, StringComparison.OrdinalIgnoreCase))
+                .Select(x => new BiDrillDownRow(
+                    x.ClientName,
+                    $"{x.PetName} ({x.Species})",
+                    $"{x.VisitCount} visit{(x.VisitCount == 1 ? "" : "s")} · Last: {x.LastVisitDisplay}",
+                    $"{x.TotalSpentDisplay}{(x.PromoRedemptions > 0 ? $" ({x.PromoRedemptions} promo)" : string.Empty)}",
+                    x.Contact))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} pet owner{(matched.Length == 1 ? "" : "s")} currently in \"{sliceLabel}\".",
+                sliceLabel is "Due for return (90+d)" or "Never visited yet"
+                    ? "Invite these pet owners back with a friendly reminder or check-in call."
+                    : "Keep these pet owners engaged with timely vaccination and wellness reminders.",
+                "clients", "Open Client Profiles",
+                "CLIENT", "PATIENT", "VISIT HISTORY", "PAID SPEND", "CONTACT", matched);
+        }
+
+        if (string.Equals(chartTitle, "Client recency & retention", StringComparison.OrdinalIgnoreCase))
+        {
+            var matched = data.Clients
+                .Where(c =>
+                {
+                    var days = c.LastVisit.HasValue ? (today - c.LastVisit.Value.Date).TotalDays : 9999;
+                    return sliceLabel switch
+                    {
+                        "0–30 days" => days <= 30,
+                        "31–90 days" => days is > 30 and <= 90,
+                        "91–180 days" => days is > 90 and <= 180,
+                        _ => days > 180
+                    };
+                })
+                .Select(c => new BiDrillDownRow(
+                    c.ClientName,
+                    $"{c.PetName} ({c.Species})",
+                    c.LastVisit?.ToString("MMM d, yyyy") ?? "No visit recorded",
+                    c.MarketingConsent ? "Opted in" : "No promo consent",
+                    string.IsNullOrWhiteSpace(c.Email) ? c.Phone : c.Email))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} registered pet owner{(matched.Length == 1 ? "" : "s")} in the {sliceLabel} group.",
+                "Review these profiles and schedule reminders for anyone overdue for a wellness check.",
+                "clients", "Open Client Profiles",
+                "CLIENT", "PATIENT", "LAST VISIT", "CONSENT", "CONTACT", matched);
+        }
+
+        if (string.Equals(chartTitle, "Appointment demand trend", StringComparison.OrdinalIgnoreCase))
+        {
+            var start = StartOfWeek(today.AddDays(-14));
+            DateTime? targetWeek = null;
+            for (var i = 0; i < 9; i++)
+            {
+                var week = start.AddDays(i * 7);
+                if (string.Equals(week.ToString("MMM d"), sliceLabel, StringComparison.OrdinalIgnoreCase))
+                {
+                    targetWeek = week;
+                    break;
+                }
+            }
+            var matched = (targetWeek is { } w
+                ? data.Appointments.Where(x => x.Status != "Cancelled" && x.Date.Date >= w && x.Date.Date < w.AddDays(7))
+                : [])
+                .OrderBy(x => x.Date).ThenBy(x => x.Time)
+                .Select(x => new BiDrillDownRow(x.Visit, x.ClientPatient, x.Service, x.Veterinarian, x.Status))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, $"Week of {sliceLabel}",
+                $"{matched.Length} non-cancelled appointment{(matched.Length == 1 ? "" : "s")} scheduled during the week of {sliceLabel}.",
+                "Check veterinarian coverage and confirm pending visits ahead of busy days.",
+                "appointments", "Open Appointments",
+                "DATE & TIME", "CLIENT & PATIENT", "SERVICE", "VETERINARIAN", "STATUS", matched);
+        }
+
+        if (string.Equals(chartTitle, "Appointment pipeline", StringComparison.OrdinalIgnoreCase))
+        {
+            var matched = data.Appointments
+                .Where(x => string.Equals(x.Status, sliceLabel, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => x.Date).ThenBy(x => x.Time)
+                .Select(x => new BiDrillDownRow(x.Visit, x.ClientPatient, x.Service, x.Veterinarian, x.Status))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} appointment{(matched.Length == 1 ? "" : "s")} currently marked \"{sliceLabel}\".",
+                sliceLabel is "Pending" or "Scheduled"
+                    ? "Confirm these bookings with the pet owner so they don't become no-shows."
+                    : "Review these visits to keep the clinic schedule running smoothly.",
+                "appointments", "Open Appointments",
+                "DATE & TIME", "CLIENT & PATIENT", "SERVICE", "VETERINARIAN", "STATUS", matched);
+        }
+
+        if (string.Equals(chartTitle, "Service demand portfolio", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(chartTitle, "Top requested services", StringComparison.OrdinalIgnoreCase))
+        {
+            var matched = data.Appointments
+                .Where(x => string.Equals(string.IsNullOrWhiteSpace(x.Service) ? "Unspecified" : x.Service, sliceLabel, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(x => x.Date)
+                .Select(x => new BiDrillDownRow(x.Visit, x.ClientPatient, x.Service, x.Veterinarian, x.Status))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} appointment{(matched.Length == 1 ? "" : "s")} booked for {sliceLabel}.",
+                "Make sure exam rooms, vet slots, and supplies are ready for high-demand services.",
+                "appointments", "Open Appointments",
+                "DATE & TIME", "CLIENT & PATIENT", "SERVICE", "VETERINARIAN", "STATUS", matched);
+        }
+
+        if (string.Equals(chartTitle, "Inquiry backlog by category", StringComparison.OrdinalIgnoreCase))
+        {
+            var matched = data.Inquiries
+                .Where(x => string.Equals(string.IsNullOrWhiteSpace(x.Category) ? "Unspecified" : x.Category, sliceLabel, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => IsClosed(x.Status) ? 1 : 0).ThenBy(x => x.Created)
+                .Select(x => new BiDrillDownRow(x.ClientName, x.Subject, x.Channel, x.Owner, x.Status))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} client question{(matched.Length == 1 ? "" : "s")} in \"{sliceLabel}\" ({matched.Count(r => !IsClosed(r.Col5))} still open).",
+                "Reply to open questions first and record the follow-up date so no lead goes cold.",
+                "inquiries", "Open Client Inquiries",
+                "CLIENT", "SUBJECT", "SOURCE", "ASSIGNED TO", "STATUS", matched);
+        }
+
+        if (string.Equals(chartTitle, "Inquiry channel effectiveness", StringComparison.OrdinalIgnoreCase))
+        {
+            var matched = data.Inquiries
+                .Where(x => string.Equals(string.IsNullOrWhiteSpace(x.Channel) ? "Unspecified" : x.Channel, sliceLabel, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => IsClosed(x.Status) ? 1 : 0).ThenBy(x => x.Created)
+                .Select(x => new BiDrillDownRow(x.ClientName, x.Subject, x.Category, x.Owner, x.Status))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} client question{(matched.Length == 1 ? "" : "s")} received via {sliceLabel}.",
+                "Check any open items from this source to keep response times fast.",
+                "inquiries", "Open Client Inquiries",
+                "CLIENT", "SUBJECT", "CATEGORY", "ASSIGNED TO", "STATUS", matched);
+        }
+
+        if (string.Equals(chartTitle, "Client experience by category", StringComparison.OrdinalIgnoreCase))
+        {
+            var matched = data.Feedback
+                .Where(x => string.Equals(string.IsNullOrWhiteSpace(x.Category) ? "Unspecified" : x.Category, sliceLabel, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => x.Rating).ThenByDescending(x => x.Date)
+                .Select(x => new BiDrillDownRow(x.ClientName, $"{x.Rating}/5 ★ · {x.CaseType}", x.Comment, x.Owner, x.Status))
+                .ToArray();
+            return new BiDrillDownResult(
+                chartTitle, sliceLabel,
+                $"{matched.Length} client review{(matched.Length == 1 ? "" : "s")} under \"{sliceLabel}\".",
+                "Follow up with any low-rating or open complaints to turn unhappy clients into loyal advocates.",
+                "feedback", "Open Client Feedback",
+                "CLIENT", "RATING & TYPE", "COMMENT", "ASSIGNED TO", "STATUS", matched);
+        }
+
+        // Promotional graphs (Campaign reach & claims, Approval pipeline, Audience, Channel, Conversion)
+        IEnumerable<PromotionRecord> promos = chartTitle switch
+        {
+            "Campaign approval pipeline" => data.Promotions.Where(x => string.Equals(x.Approval, sliceLabel, StringComparison.OrdinalIgnoreCase)),
+            "Audience segment performance" => data.Promotions.Where(x => string.Equals(string.IsNullOrWhiteSpace(x.Audience) ? "Unspecified" : x.Audience, sliceLabel, StringComparison.OrdinalIgnoreCase)),
+            "Campaign channel effectiveness" => data.Promotions.Where(x => string.Equals(string.IsNullOrWhiteSpace(x.Channel) ? "Unspecified" : x.Channel, sliceLabel, StringComparison.OrdinalIgnoreCase)),
+            _ => data.Promotions.Where(x => string.Equals(x.Name, sliceLabel, StringComparison.OrdinalIgnoreCase))
+        };
+        var promoRows = promos
+            .OrderByDescending(x => x.StartDate)
+            .Select(x => new BiDrillDownRow(
+                $"{x.Name} ({x.Code})",
+                x.Audience,
+                $"{x.Reach} messaged · {x.Claims} claimed ({Percentage(x.Claims, x.Reach):0.0}%)",
+                x.Approval,
+                x.Status))
+            .ToArray();
+        return new BiDrillDownResult(
+            chartTitle, sliceLabel,
+            $"{promoRows.Length} promotional campaign{(promoRows.Length == 1 ? "" : "s")} matching \"{sliceLabel}\".",
+            "Review promo performance, approve waiting drafts, or send reminders for active offers.",
+            "promotions", "Open Promotional Offers",
+            "CAMPAIGN", "TARGET GROUP", "REACH & CLAIMS", "APPROVAL", "STATUS", promoRows);
     }
 
     private static bool IsClosed(string status) => status is "Resolved" or "Closed";

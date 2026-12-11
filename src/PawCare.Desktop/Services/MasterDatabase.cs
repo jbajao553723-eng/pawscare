@@ -22,9 +22,13 @@ public sealed class MasterDatabase
 
     public void Initialize()
     {
-        EnsureDatabase(_paths.MasterDatabaseName);
-        foreach (var tenantId in new[] { "tenant-a", "tenant-b", "tenant-c" }.Where(_paths.ManagesTenant))
-            EnsureDatabase(_paths.TenantDatabaseName(tenantId));
+        var managedTenants = new[] { "tenant-a", "tenant-b", "tenant-c" }.Where(_paths.ManagesTenant).ToArray();
+        var requiredDatabases = managedTenants.Select(_paths.TenantDatabaseName).Prepend(_paths.MasterDatabaseName).ToArray();
+
+        if (IsAlreadyInitializedFast(requiredDatabases, managedTenants))
+            return;
+
+        EnsureDatabases(requiredDatabases);
 
         using var connection = Open();
         Execute(connection, """
@@ -104,7 +108,7 @@ public sealed class MasterDatabase
             IF NOT EXISTS (SELECT 1 FROM dbo.SubscriptionPlans WHERE Code='MAIN')
                 INSERT INTO dbo.SubscriptionPlans VALUES('MAIN','Main Transaction',679,1,1,SYSUTCDATETIME());
             IF NOT EXISTS (SELECT 1 FROM dbo.SubscriptionPlans WHERE Code='PROMO')
-                INSERT INTO dbo.SubscriptionPlans VALUES('PROMO','Promotional',1727,1,1,SYSUTCDATETIME());
+                INSERT INTO dbo.SubscriptionPlans VALUES('PROMO','Promotional',1791,1,1,SYSUTCDATETIME());
             IF NOT EXISTS (SELECT 1 FROM dbo.SubscriptionPlans WHERE Code='FULL')
                 INSERT INTO dbo.SubscriptionPlans VALUES('FULL','Full Clinic',4095,20,1,SYSUTCDATETIME());
             UPDATE dbo.SubscriptionPlans SET Features=551,UpdatedUtc=SYSUTCDATETIME() WHERE Code='MAIN' AND Features=39;
@@ -112,6 +116,8 @@ public sealed class MasterDatabase
             UPDATE dbo.SubscriptionPlans SET Features=4095,UpdatedUtc=SYSUTCDATETIME() WHERE Code='FULL' AND Features=511;
             UPDATE dbo.SubscriptionPlans SET Features=Features | 128,UpdatedUtc=SYSUTCDATETIME()
             WHERE Code IN ('MAIN','PROMO') AND Features & 128 = 0;
+            UPDATE dbo.SubscriptionPlans SET Features=Features | 64,UpdatedUtc=SYSUTCDATETIME()
+            WHERE Code='PROMO' AND Features & 64 = 0;
             IF COL_LENGTH('dbo.Tenants','SubscriptionPlanCode') IS NULL
             BEGIN
                 ALTER TABLE dbo.Tenants ADD SubscriptionPlanCode nvarchar(30) NOT NULL
@@ -130,6 +136,8 @@ public sealed class MasterDatabase
                     IsActive bit NOT NULL,
                     CONSTRAINT UQ_Branches_TenantCode UNIQUE(TenantId,Code)
                 );
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Branches_TenantActive' AND object_id = OBJECT_ID(N'dbo.Branches'))
+                CREATE INDEX IX_Branches_TenantActive ON dbo.Branches(TenantId, IsActive);
             INSERT INTO dbo.Branches(Id,TenantId,Code,Name,DatabasePath,IsPrimary,IsActive)
             SELECT CONCAT(t.Id,'-main'),t.Id,'MAIN',t.Name,t.DatabasePath,1,1
             FROM dbo.Tenants t WHERE NOT EXISTS(SELECT 1 FROM dbo.Branches b WHERE b.TenantId=t.Id AND b.IsPrimary=1);
@@ -301,6 +309,7 @@ public sealed class MasterDatabase
         if (update.ExecuteNonQuery() != 1) throw new DataConcurrencyException("The account changed in another session. Reload and try again.");
         AddAudit(connection, transaction, actor, account.TenantId, active ? "Reactivate account" : "Deactivate account", "User", account.UserId, account.Username);
         transaction.Commit();
+        new LoginRouteDirectory(_paths).SetUserRouteActive(account.Username, active);
     }
 
     public void SaveTenant(UserSession actor, TenantRecord? existing, string code, string name, bool active, string? subscriptionPlanCode = null)
@@ -345,6 +354,7 @@ public sealed class MasterDatabase
         }
         AddAudit(connection, transaction, actor, id, existing is null ? "Create organization" : "Update organization", "Tenant", id, $"{code} · {name} · {(active ? "Active" : "Inactive")}");
         transaction.Commit();
+        new LoginRouteDirectory(_paths).SyncTenantCompany(GetTenant(id));
     }
 
     public IReadOnlyList<BranchRecord> GetBranches(string tenantId)
@@ -428,6 +438,7 @@ public sealed class MasterDatabase
         if (existing is not null && existing.Code != code) throw new InvalidOperationException("A plan code cannot be changed after creation.");
         if (maxBranches < 1 || maxBranches > 100) throw new InvalidOperationException("Branch limit must be between 1 and 100.");
         if (code is "MAIN" or "PROMO") features |= SubscriptionFeatures.Reports;
+        if (code == "PROMO") features |= SubscriptionFeatures.Inventory;
         if (features.HasFlag(SubscriptionFeatures.Appointments) && !features.HasFlag(SubscriptionFeatures.Clients) ||
             features.HasFlag(SubscriptionFeatures.Clinical) && !features.HasFlag(SubscriptionFeatures.Appointments) ||
             (features.HasFlag(SubscriptionFeatures.Reminders) || features.HasFlag(SubscriptionFeatures.Promotions)) && !features.HasFlag(SubscriptionFeatures.Clients) ||
@@ -564,6 +575,8 @@ public sealed class MasterDatabase
 
         AddAudit(connection, transaction, actor, tenantId, existing is null ? "Create account" : "Update account", "User", userId, $"{username} · {role}");
         transaction.Commit();
+        if (!string.IsNullOrWhiteSpace(tenantId))
+            new LoginRouteDirectory(_paths).UpsertUserRoute(GetTenant(tenantId), username, existing?.Username, existing?.IsActive ?? true);
     }
 
     private static void AddAccountParameters(SqlCommand command, string userId, string username, string fullName, UserRole role, string tenantId, DateTime now)
@@ -643,12 +656,69 @@ public sealed class MasterDatabase
         command.ExecuteNonQuery();
     }
 
+    private bool IsAlreadyInitializedFast(string[] requiredDatabases, string[] managedTenants)
+    {
+        try
+        {
+            using (var serverConn = SqlConnectionHelper.Open(_paths.ServerConnectionString))
+            {
+                using var dbCheck = serverConn.CreateCommand();
+                dbCheck.CommandTimeout = 30;
+                var checks = string.Join(" AND ", requiredDatabases.Select((_, i) => $"DB_ID(@db{i}) IS NOT NULL"));
+                dbCheck.CommandText = $"SELECT CASE WHEN {checks} THEN 1 ELSE 0 END;";
+                for (var i = 0; i < requiredDatabases.Length; i++)
+                    dbCheck.Parameters.AddWithValue($"@db{i}", requiredDatabases[i]);
+                if (Convert.ToInt32(dbCheck.ExecuteScalar()) != 1)
+                    return false;
+            }
+
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandTimeout = 30;
+            var expectedUsers = managedTenants.Length * 4 + 1;
+            command.CommandText = """
+                SELECT CASE
+                    WHEN OBJECT_ID(N'dbo.Tenants', N'U') IS NOT NULL
+                     AND OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+                     AND OBJECT_ID(N'dbo.UserTenantRoles', N'U') IS NOT NULL
+                     AND OBJECT_ID(N'dbo.MasterAuditLog', N'U') IS NOT NULL
+                     AND OBJECT_ID(N'dbo.SubscriptionPlans', N'U') IS NOT NULL
+                     AND OBJECT_ID(N'dbo.Branches', N'U') IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Branches_TenantActive' AND object_id = OBJECT_ID(N'dbo.Branches'))
+                     AND COL_LENGTH('dbo.Tenants', 'SubscriptionPlanCode') IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM dbo.SubscriptionPlans WHERE Code = 'PROMO' AND (Features & 192) = 192)
+                     AND EXISTS (SELECT 1 FROM dbo.SubscriptionPlans WHERE Code = 'MAIN' AND (Features & 128) = 128)
+                     AND (SELECT COUNT(*) FROM dbo.Tenants WHERE Id IN ('tenant-a','tenant-b','tenant-c')) >= @minTenants
+                     AND (SELECT COUNT(*) FROM dbo.Users) >= @minUsers
+                    THEN 1 ELSE 0 END;
+                """;
+            command.Parameters.AddWithValue("@minTenants", managedTenants.Length);
+            command.Parameters.AddWithValue("@minUsers", expectedUsers);
+            return Convert.ToInt32(command.ExecuteScalar()) == 1;
+        }
+        catch (SqlException)
+        {
+            return false;
+        }
+    }
+
+    private void EnsureDatabases(IReadOnlyList<string> databaseNames)
+    {
+        using var connection = SqlConnectionHelper.Open(_paths.ServerConnectionString);
+        foreach (var databaseName in databaseNames)
+            EnsureDatabaseOnConnection(connection, databaseName);
+    }
+
     private void EnsureDatabase(string databaseName)
+    {
+        using var connection = SqlConnectionHelper.Open(_paths.ServerConnectionString);
+        EnsureDatabaseOnConnection(connection, databaseName);
+    }
+
+    private void EnsureDatabaseOnConnection(SqlConnection connection, string databaseName)
     {
         if (!databaseName.All(x => char.IsLetterOrDigit(x) || x == '_'))
             throw new InvalidOperationException("Database names may contain only letters, numbers, and underscores.");
-        using var connection = new SqlConnection(_paths.ServerConnectionString);
-        connection.Open();
         using var command = connection.CreateCommand();
         command.CommandTimeout = 120;
         if (_paths.ServerName.StartsWith(@"(localdb)\", StringComparison.OrdinalIgnoreCase))
@@ -665,17 +735,26 @@ public sealed class MasterDatabase
                 """;
         }
         else command.CommandText = $"IF DB_ID(@name) IS NULL CREATE DATABASE [{databaseName}];";
-        command.CommandText += $" ALTER DATABASE [{databaseName}] SET AUTO_CLOSE OFF; ALTER DATABASE [{databaseName}] SET AUTO_SHRINK OFF;";
+        command.CommandText += $"""
+            IF EXISTS (SELECT 1 FROM sys.databases WHERE name = @name AND (is_auto_close_on = 1 OR is_auto_shrink_on = 1))
+            BEGIN
+                ALTER DATABASE [{databaseName}] SET AUTO_CLOSE OFF;
+                ALTER DATABASE [{databaseName}] SET AUTO_SHRINK OFF;
+            END;
+            IF EXISTS (SELECT 1 FROM sys.databases WHERE name = @name AND is_read_committed_snapshot_on = 0)
+            BEGIN
+                BEGIN TRY
+                    ALTER DATABASE [{databaseName}] SET READ_COMMITTED_SNAPSHOT ON WITH NO_WAIT;
+                END TRY
+                BEGIN CATCH
+                END CATCH;
+            END;
+            """;
         command.Parameters.AddWithValue("@name", databaseName);
         command.ExecuteNonQuery();
     }
 
-    private SqlConnection Open()
-    {
-        var connection = new SqlConnection(_connectionString);
-        connection.Open();
-        return connection;
-    }
+    private SqlConnection Open() => SqlConnectionHelper.Open(_connectionString);
 
     private static void Execute(SqlConnection connection, string sql)
     {

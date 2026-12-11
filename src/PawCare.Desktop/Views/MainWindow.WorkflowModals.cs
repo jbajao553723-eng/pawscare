@@ -32,6 +32,9 @@ public partial class MainWindow
                 new("sex", "Sex", FieldKind.ReadOnly, EmptyLabel(client.Sex)),
                 new("birthday", "Birthday", FieldKind.ReadOnly, client.Birthday?.ToString("MMM d, yyyy") ?? "Not recorded"),
                 new("lastVisit", "Last visit", FieldKind.ReadOnly, client.LastVisit?.ToString("MMM d, yyyy") ?? "No completed visit recorded"),
+                new("weight", "Weight (kg)", FieldKind.ReadOnly, EmptyLabel(client.WeightKg)),
+                new("microchip", "Microchip / Tag #", FieldKind.ReadOnly, EmptyLabel(client.MicrochipNumber)),
+                new("allergies", "Allergies / Medical alerts", FieldKind.ReadOnly, client.ClinicalAlerts, SpanColumns: true),
                 new("visits", "Recent appointment history", FieldKind.ReadOnlyMultiline, visits.Length == 0 ? "No appointment history found." : string.Join(Environment.NewLine, visits), SpanColumns: true),
                 new("clinical", "Latest clinical summary", FieldKind.ReadOnlyMultiline,
                     clinical is null ? "No consultation record found." : $"{clinical.Date:MMM d, yyyy} - {clinical.Summary}\nTreatment: {EmptyLabel(clinical.TreatmentPlan)}\nFollow-up: {EmptyLabel(clinical.FollowUpPlan)}", SpanColumns: true)
@@ -42,37 +45,30 @@ public partial class MainWindow
     private async void OpenClientContactModal(ClientRecord? client)
     {
         if (client is null) { ShowSelectionRequired("client profile"); return; }
-        var channels = ContactChannels(client.Email, client.Phone, string.Empty);
+        var channels = ContactChannels(client.Email);
         if (channels.Count == 0)
         {
-            ShowWorkflowNotice("Contact information needed", "This client profile has no usable email address or phone number. Ask the receptionist to update the profile first.");
+            ShowWorkflowNotice("Gmail address needed", "This client profile has no valid email address on file. Ask the receptionist to update the client's email first.");
             return;
         }
 
-        var dialog = new RecordDialog(this, "Prepare client contact",
-            "Choose a channel and review the message. Email sends automatically when Gmail SMTP is configured; phone and SMS copy a ready-to-use handoff.",
+        var dialog = new RecordDialog(this, "Prepare client Gmail follow-up",
+            "Review the message below. PawCare sends follow-ups automatically when Gmail SMTP is configured, or opens a local email draft.",
             [
                 new("client", "Client and patient", FieldKind.ReadOnly, $"{client.ClientName} - {client.PetName}", SpanColumns: true),
                 new("channel", "Contact channel", FieldKind.Choice, channels[0], channels),
-                new("destination", "Available contact", FieldKind.ReadOnly, ContactSummary(client.Email, client.Phone, string.Empty)),
-                new("subject", "Purpose", Value: $"PawCare follow-up for {client.PetName}", SpanColumns: true),
-                new("message", "Message or call guide", FieldKind.Multiline,
-                    $"Hello {client.ClientName}, this is {_session.Name} from PawCare. We are following up regarding {client.PetName}. Please let us know a convenient time to speak with you.", SpanColumns: true)
-            ], "Prepare contact");
+                new("destination", "Gmail / Email address", FieldKind.ReadOnly, ContactSummary(client.Email)),
+                new("subject", "Subject", Value: $"PawCare follow-up for {client.PetName}", SpanColumns: true),
+                new("message", "Email message", FieldKind.Multiline,
+                    $"Hello {client.ClientName}, this is {_session.Name} from PawCare. We are following up regarding {client.PetName}. Please reply if you have any questions or would like to schedule a visit.", SpanColumns: true)
+            ], "Prepare email");
         if (dialog.ShowModal() != true) return;
 
-        var channel = dialog.Text("channel");
-        if (channel == "Email")
-        {
-            if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(client.Email.Trim(), dialog.Text("subject"), dialog.Text("message")), "Review client email", $"Client follow-up - {client.ClientName}"))
-                return;
-        }
-        else if (!TryCopyContactHandoff(channel, client.Phone, dialog.Text("message"))) return;
+        if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(client.Email.Trim(), dialog.Text("subject"), dialog.Text("message")), "Review client email", $"Client follow-up - {client.ClientName}"))
+            return;
 
-        _store.AddActivity("message", "Client contact prepared", $"{client.ClientName} - {channel}");
+        _store.AddActivity("message", "Client Gmail follow-up sent", $"{client.ClientName} - Email");
         _store.Save();
-        if (channel != "Email")
-            ShowWorkflowNotice("Contact prepared", $"The {channel.ToLowerInvariant()} contact details and message were copied. Provider delivery remains pending, so complete the contact in the appropriate application.");
     }
 
     private void OpenManagerInquiryModal(InquiryRecord inquiry)
@@ -128,44 +124,36 @@ public partial class MainWindow
         }
         var profile = Data.Clients.FirstOrDefault(x => Same(x.ClientName, inquiry.ClientName));
         var email = ClientEmailService.IsValidAddress(inquiry.Contact) ? inquiry.Contact : profile?.Email ?? string.Empty;
-        var phone = inquiry.Contact.Count(char.IsDigit) >= 7 ? inquiry.Contact : profile?.Phone ?? string.Empty;
-        var messenger = inquiry.PreferredChannel == "Messenger" ? inquiry.Contact : string.Empty;
-        var channels = ContactChannels(email, phone, messenger);
+        var channels = ContactChannels(email);
         if (channels.Count == 0)
         {
-            ShowWorkflowNotice("Contact information needed", "No usable email address, phone number, or Messenger contact was found for this inquiry.");
+            ShowWorkflowNotice("Gmail address needed", "No valid email address was found for this inquiry. Update the inquiry contact or client profile email first.");
             return;
         }
-        var preferred = channels.Contains(inquiry.PreferredChannel) ? inquiry.PreferredChannel : channels[0];
-        var dialog = new RecordDialog(this, "Contact inquiry client",
-            "Prepare the promised response and record its outcome. Email sends automatically when Gmail SMTP is configured; SMS and Messenger copy a handoff.",
+        var dialog = new RecordDialog(this, "Contact inquiry client via Gmail",
+            "Prepare the promised follow-up and record its outcome. PawCare sends automatically when Gmail SMTP is configured.",
             [
                 new("client", "Client", FieldKind.ReadOnly, inquiry.ClientName),
                 new("subject", "Inquiry", FieldKind.ReadOnly, inquiry.Subject),
-                new("channel", "Response channel", FieldKind.Choice, preferred, channels),
-                new("destination", "Available contact", FieldKind.ReadOnly, ContactSummary(email, phone, messenger)),
+                new("channel", "Response channel", FieldKind.Choice, channels[0], channels),
+                new("destination", "Gmail / Email address", FieldKind.ReadOnly, ContactSummary(email)),
                 new("message", "Response", FieldKind.Multiline,
                     $"Hello {inquiry.ClientName}, this is {_session.Name} from PawCare following up about {inquiry.Subject}. {inquiry.Details}", SpanColumns: true),
                 new("outcome", "Contact outcome", FieldKind.Choice, "Response prepared", ["Response prepared", "Reached - awaiting decision", "Reached - follow-up scheduled", "Unable to reach"]),
                 new("followUp", "Next follow-up", FieldKind.Date, inquiry.FollowUpDate ?? DateTime.Today.AddDays(1), Required: false)
-            ], "Record contact");
+            ], "Send & record contact");
         if (dialog.ShowModal() != true) return;
 
-        var channel = dialog.Text("channel");
-        if (channel == "Email")
-        {
-            if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(email.Trim(), $"PawCare follow-up: {inquiry.Subject}", dialog.Text("message")), "Review inquiry email", $"Inquiry follow-up - {inquiry.ClientName}"))
-                return;
-        }
-        else if (!TryCopyContactHandoff(channel, channel == "Messenger" ? messenger : phone, dialog.Text("message"))) return;
+        if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(email.Trim(), $"PawCare follow-up: {inquiry.Subject}", dialog.Text("message")), "Review inquiry email", $"Inquiry follow-up - {inquiry.ClientName}"))
+            return;
 
-        inquiry.LastContactChannel = channel;
+        inquiry.LastContactChannel = "Email";
         inquiry.LastContactOutcome = dialog.Text("outcome");
         inquiry.LastContactUtc = DateTime.UtcNow;
         inquiry.Owner = string.IsNullOrWhiteSpace(inquiry.Owner) ? _session.Name : inquiry.Owner;
         inquiry.Status = inquiry.Status is "Resolved" or "Closed" ? inquiry.Status : "Follow-up";
         inquiry.FollowUpDate = inquiry.Status is "Resolved" or "Closed" ? null : dialog.Date("followUp");
-        PersistAndRefresh("inquiries", "message", "Inquiry contact recorded", $"{inquiry.ClientName} - {channel} - {inquiry.LastContactOutcome}");
+        PersistAndRefresh("inquiries", "message", "Inquiry Gmail contact recorded", $"{inquiry.ClientName} - Email - {inquiry.LastContactOutcome}");
     }
 
     private async void OpenFeedbackContactModal(FeedbackRecord? feedback)
@@ -180,64 +168,43 @@ public partial class MainWindow
         var profile = Data.Clients.FirstOrDefault(x => Same(x.ClientName, feedback.ClientName) && Same(x.PetName, feedback.PetName))
             ?? Data.Clients.FirstOrDefault(x => Same(x.ClientName, feedback.ClientName));
         var email = ClientEmailService.IsValidAddress(feedback.Contact) ? feedback.Contact : profile?.Email ?? string.Empty;
-        var phone = feedback.Contact.Count(char.IsDigit) >= 7 ? feedback.Contact : profile?.Phone ?? string.Empty;
-        var messenger = feedback.Channel == "Messenger" ? feedback.Contact : string.Empty;
-        var channels = ContactChannels(email, phone, messenger);
+        var channels = ContactChannels(email);
         if (channels.Count == 0)
         {
-            ShowWorkflowNotice("Contact information needed", "No usable email address, phone number, or Messenger contact was found. Update the client profile or case contact first.");
+            ShowWorkflowNotice("Gmail address needed", "No valid email address was found for this client case. Update the client profile or case email first.");
             return;
         }
 
         var message = feedback.Status == "Escalated"
             ? $"Hello {feedback.ClientName}, this is {_session.Name}, the manager at PawCare. I am following up personally regarding your {feedback.Category.ToLowerInvariant()} concern for {feedback.PetName}. We are reviewing the case and would like to discuss the next steps with you."
             : $"Hello {feedback.ClientName}, this is {_session.Name} from PawCare. Thank you for sharing feedback about {feedback.PetName}. We would like to follow up and make sure your concern is addressed.";
-        var dialog = new RecordDialog(this, "Contact client about case",
-            "Use the recorded consent and case context to send an automated email or prepare a call/SMS guide, then document the result.",
+        var dialog = new RecordDialog(this, "Contact client via Gmail",
+            "Use the recorded consent and case context to send an automated Gmail follow-up, then document the result.",
             [
                 new("case", "Case", FieldKind.ReadOnly, $"{feedback.CaseType} - {feedback.Category} - {feedback.Priority}"),
                 new("client", "Client and patient", FieldKind.ReadOnly, $"{feedback.ClientName} - {feedback.PetName}"),
                 new("channel", "Contact channel", FieldKind.Choice, channels[0], channels),
-                new("destination", "Available contact", FieldKind.ReadOnly, ContactSummary(email, phone, messenger)),
-                new("message", "Message or call guide", FieldKind.Multiline, message, SpanColumns: true),
+                new("destination", "Gmail / Email address", FieldKind.ReadOnly, ContactSummary(email)),
+                new("message", "Email message", FieldKind.Multiline, message, SpanColumns: true),
                 new("outcome", "Contact outcome", FieldKind.Choice, "Response prepared", ["Response prepared", "Reached - resolution explained", "Reached - follow-up scheduled", "Unable to reach"]),
                 new("followUp", "Next follow-up", FieldKind.Date, feedback.FollowUpDate ?? DateTime.Today.AddDays(1), Required: false),
                 new("notes", "Manager contact notes", FieldKind.Multiline, string.Empty, Required: false, Help: "Record facts discussed, commitments made, or why the client could not be reached.", SpanColumns: true)
-            ], "Record contact", values => values["outcome"]?.ToString() == "Reached - follow-up scheduled" && values["followUp"] is null
+            ], "Send & record contact", values => values["outcome"]?.ToString() == "Reached - follow-up scheduled" && values["followUp"] is null
                 ? "Choose the date promised to the client." : null);
         if (dialog.ShowModal() != true) return;
 
-        var channel = dialog.Text("channel");
-        if (channel == "Email")
-        {
-            if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(email.Trim(), $"PawCare case follow-up: {feedback.PetName}", dialog.Text("message")), "Review case follow-up email", $"{feedback.CaseType} follow-up - {feedback.ClientName}"))
-                return;
-        }
-        else if (!TryCopyContactHandoff(channel, channel == "Messenger" ? messenger : phone, dialog.Text("message"))) return;
+        if (!await ReviewAndSendDraftAsync(new ClientEmailDraft(email.Trim(), $"PawCare case follow-up: {feedback.PetName}", dialog.Text("message")), "Review case follow-up email", $"{feedback.CaseType} follow-up - {feedback.ClientName}"))
+            return;
 
-        feedback.LastContactChannel = channel;
+        feedback.LastContactChannel = "Email";
         feedback.LastContactOutcome = dialog.Text("outcome");
         feedback.LastContactUtc = DateTime.UtcNow;
         feedback.Owner = string.IsNullOrWhiteSpace(feedback.Owner) ? _session.Name : feedback.Owner;
         feedback.FollowUpDate = dialog.Date("followUp");
         if (feedback.Escalation != "None" && feedback.Status == "Open") feedback.Status = "Escalated";
-        var contactNote = $"[{DateTime.Now:MMM d, yyyy h:mm tt}] {channel} - {feedback.LastContactOutcome}. {dialog.Text("notes")}".Trim();
+        var contactNote = $"[{DateTime.Now:MMM d, yyyy h:mm tt}] Email - {feedback.LastContactOutcome}. {dialog.Text("notes")}".Trim();
         feedback.ResolutionNotes = string.IsNullOrWhiteSpace(feedback.ResolutionNotes) ? contactNote : $"{feedback.ResolutionNotes}{Environment.NewLine}{contactNote}";
-        PersistAndRefresh("feedback", "message", "Client contact recorded", $"{feedback.ClientName} - {channel} - {feedback.LastContactOutcome}");
-    }
-
-    private bool TryCopyContactHandoff(string channel, string destination, string message)
-    {
-        try
-        {
-            Clipboard.SetText($"{channel}: {destination}{Environment.NewLine}{Environment.NewLine}{message}");
-            return true;
-        }
-        catch (ExternalException)
-        {
-            ShowWorkflowNotice("Clipboard unavailable", "PawCare could not copy the contact handoff. Keep this modal open and copy the destination and message manually.");
-            return false;
-        }
+        PersistAndRefresh("feedback", "message", "Client Gmail contact recorded", $"{feedback.ClientName} - Email - {feedback.LastContactOutcome}");
     }
 
     private void ShowWorkflowNotice(string title, string message)
@@ -247,23 +214,11 @@ public partial class MainWindow
         dialog.ShowModal();
     }
 
-    private static List<string> ContactChannels(string email, string phone, string messenger)
-    {
-        var result = new List<string>();
-        if (ClientEmailService.IsValidAddress(email)) result.Add("Email");
-        if (phone.Count(char.IsDigit) >= 7) { result.Add("Phone"); result.Add("SMS"); }
-        if (!string.IsNullOrWhiteSpace(messenger)) result.Add("Messenger");
-        return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-    }
+    private static List<string> ContactChannels(string email) =>
+        ClientEmailService.IsValidAddress(email) ? ["Email"] : [];
 
-    private static string ContactSummary(string email, string phone, string messenger)
-    {
-        var values = new List<string>();
-        if (ClientEmailService.IsValidAddress(email)) values.Add($"Email: {email.Trim()}");
-        if (phone.Count(char.IsDigit) >= 7) values.Add($"Phone: {phone.Trim()}");
-        if (!string.IsNullOrWhiteSpace(messenger)) values.Add($"Messenger: {messenger.Trim()}");
-        return values.Count == 0 ? "No usable contact recorded" : string.Join(" | ", values);
-    }
+    private static string ContactSummary(string email) =>
+        ClientEmailService.IsValidAddress(email) ? $"Gmail / Email: {email.Trim()}" : "No valid email recorded";
 
     private static string EmptyLabel(string? value) => string.IsNullOrWhiteSpace(value) ? "Not recorded" : value.Trim();
 }

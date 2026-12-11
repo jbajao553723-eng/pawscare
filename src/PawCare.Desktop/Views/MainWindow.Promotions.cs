@@ -24,21 +24,27 @@ public partial class MainWindow
     {
         var today = DateTime.Today;
         var isAdmin = _session.Role == UserRole.Admin;
+        var isReadOnlyManager = _session.Role == UserRole.Manager;
         var root = VerticalPage();
 
         var headerActions = new List<UIElement>();
         if (isAdmin)
             headerActions.Add(ActionButton("Email settings", (_, _) => OpenEmailSettingsDialog(), false));
-        if (isAdmin && PageIncluded("reports"))
+        if ((isAdmin || isReadOnlyManager) && PageIncluded("reports"))
             headerActions.Add(ActionButton("View BI analytics", (_, _) => Navigate("reports"), false));
-        headerActions.Add(ActionButton("Archived campaigns", (_, _) => OpenArchivedPromotions(), false));
-        headerActions.Add(ActionButton("＋ New campaign", (_, _) => OpenPromotionDialog()));
+        if (!isReadOnlyManager)
+        {
+            headerActions.Add(ActionButton("Archived campaigns", (_, _) => OpenArchivedPromotions(), false));
+            headerActions.Add(ActionButton("＋ New campaign", (_, _) => OpenPromotionDialog()));
+        }
 
         root.Children.Add(PageHeader(
-            isAdmin ? "Promotions & campaign approvals" : "Promotional offers",
+            isAdmin ? "Promotions & campaign approvals" : isReadOnlyManager ? "Promotional oversight" : "Promotional offers",
             isAdmin
                 ? "Review submitted offers, enforce marketing consent, oversee active delivery, and track conversion."
-                : "Create consent-aware offers, submit drafts for administrator approval, deliver active campaigns, and log verified claims.",
+                : isReadOnlyManager
+                    ? "Monitor active campaigns, consent pools, reach, and promo conversions (read-only oversight)."
+                    : "Create consent-aware offers, submit drafts for administrator approval, deliver active campaigns, and log verified claims.",
             headerActions.ToArray()));
 
         var activeDeliverable = Data.Promotions.Count(x => PromotionWorkflowService.CanDeliver(x, today));
@@ -177,7 +183,7 @@ public partial class MainWindow
         table.SelectionChanged += (_, _) => RenderInspector(table.SelectedItem as PromotionRecord);
         table.MouseDoubleClick += (_, _) =>
         {
-            if (table.SelectedItem is PromotionRecord record)
+            if (!isReadOnlyManager && table.SelectedItem is PromotionRecord record)
                 OpenPromotionDialog(record);
         };
 
@@ -500,7 +506,7 @@ public partial class MainWindow
         audienceTop.Children.Add(previewLink);
         perfSection.Children.Add(audienceTop);
 
-        var readiness = Text($"{stats.EligibleCount} consented eligible · {stats.RemainingEmailCount} email ready · {stats.RemainingSmsCount} SMS ready", 9.5, Brush("InkBrush"));
+        var readiness = Text($"{stats.EligibleCount} consented eligible · {stats.RemainingEmailCount} Gmail / email ready", 9.5, Brush("InkBrush"));
         readiness.Margin = new Thickness(0, 5, 0, 8);
         perfSection.Children.Add(readiness);
 
@@ -517,6 +523,17 @@ public partial class MainWindow
         });
 
         // 5. Contextual Next Step & Grouped Actions
+        if (_session.Role == UserRole.Manager)
+        {
+            panel.Children.Add(Text("MANAGER OVERSIGHT", 8.5, Brush("MutedBrush"), FontWeights.SemiBold));
+            var managerHint = Text("Read-only campaign monitor. Receptionists draft and send approved batches, while Branch Admin approves offers.", 9.5, Brush("MutedBrush"));
+            managerHint.Margin = new Thickness(0, 6, 0, 10);
+            panel.Children.Add(managerHint);
+            if (PageIncluded("reports"))
+                panel.Children.Add(CompactButton("Open BI conversion graphs", (_, _) => Navigate("reports"), true));
+            return Panel(panel, new Thickness(18));
+        }
+
         panel.Children.Add(Text("NEXT STEP", 8.5, Brush("MutedBrush"), FontWeights.SemiBold));
         var primaryActions = new WrapPanel { Margin = new Thickness(0, 6, 0, 10) };
         var completeShownAsPrimary = false;
@@ -537,12 +554,7 @@ public partial class MainWindow
         else if (canDeliver)
         {
             var smtpReady = EmailDeliveryService.IsConfigured;
-            var deliverLabel = record.Channel switch
-            {
-                "Email" => $"{(smtpReady ? "Send email batch" : "Prepare email batch")} ({stats.RemainingEmailCount})",
-                "SMS" => $"Prepare SMS batch ({stats.RemainingSmsCount})",
-                _ => $"{(smtpReady ? "Send / deliver campaign" : "Deliver campaign")} ({stats.RemainingTotalCount} left)"
-            };
+            var deliverLabel = $"{(smtpReady ? "Send Gmail batch" : "Prepare email batch")} ({stats.RemainingEmailCount})";
             primaryActions.Children.Add(CompactButton(deliverLabel, (_, _) => OpenCampaignDelivery(record), true));
         }
         else if (canComplete && (isExpiredActive || record.Status == "Scheduled"))
@@ -943,8 +955,7 @@ public partial class MainWindow
             [
                 new("eligible", "Consented clients", FieldKind.ReadOnly, stats.EligibleCount),
                 new("reached", "Already contacted", FieldKind.ReadOnly, stats.ContactedCount),
-                new("email", "Remaining for Email", FieldKind.ReadOnly, $"{stats.RemainingEmailCount} of {stats.ValidEmailCount} valid"),
-                new("sms", "Remaining for SMS", FieldKind.ReadOnly, $"{stats.RemainingSmsCount} of {stats.ValidPhoneCount} valid"),
+                new("email", "Remaining for Gmail / Email", FieldKind.ReadOnly, $"{stats.RemainingEmailCount} of {stats.ValidEmailCount} valid"),
                 new("rule", "Segment rule", FieldKind.ReadOnlyMultiline, PromotionWorkflowService.AudienceRule(record.Audience), SpanColumns: true),
                 new("preview", "Matching consented clients", FieldKind.ReadOnlyMultiline, sampleNames, SpanColumns: true)
             ], "Close", showCancel: false);
@@ -960,7 +971,7 @@ public partial class MainWindow
         var dialog = new RecordDialog(this, claim ? "Record verified claims" : "Record external reach",
             claim
                 ? $"Enter redemptions verified against offer code {record.Code}. Currently {record.Claims} claims out of {record.Reach} reached ({remainingClaimCapacity} remaining capacity)."
-                : "Add clients contacted outside the prepared email or SMS batches (for example, walk-in or phone outreach).",
+                : "Add clients contacted outside the prepared Gmail / email batches (for example, walk-in outreach).",
             [
                 new("campaign", "Campaign", FieldKind.ReadOnly, $"{record.Name} ({record.Code})", SpanColumns: true),
                 new("count", "Number to add", FieldKind.Number, 1)

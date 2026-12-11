@@ -1,0 +1,102 @@
+<UserControl x:Class="PawCare.Desktop.Views.ConsultationsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DesignWidth="1120" d:DesignHeight="760"
+             Background="{StaticResource ContentSurfaceBrush}">
+    <StackPanel>
+        <!-- Header & Actions -->
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Consultations &amp; treatment"
+                           FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold"
+                           Foreground="{StaticResource ForestDarkBrush}" TextWrapping="Wrap" />
+                <TextBlock x:Name="SubtitleText" Text="Document assessments, treatment plans, vaccinations, and deducted clinical supplies for assigned visits."
+                           FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="OpenButton" Content="Open selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="110" />
+                <Button x:Name="ArchiveButton" Content="Archive selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="118" />
+                <Button x:Name="StartButton" Content="Start consultation" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinWidth="136" />
+            </StackPanel>
+        </Grid>
+
+        <!-- KPI Summary Cards -->
+        <UniformGrid Columns="4" Margin="0,0,0,18">
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi1Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="In progress" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Active clinical work" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi2Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Draft records" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Needs completion" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi3Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Completed" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Signed clinical records" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi4Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Follow-up plans" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Continuity of care" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Filter & Sort Toolbar -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,0,0,14">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SEARCH CONSULTATIONS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <TextBox x:Name="SearchBox" Width="250" Height="38" Style="{StaticResource FieldTextBox}" ToolTip="Search patient, owner, complaint, assessment, treatment, or supplies used" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="STATUS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="StatusCombo" Width="145" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="DATE RANGE" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="DateRangeCombo" Width="145" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SORT BY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="SortCombo" Width="160" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <Button x:Name="ClearFiltersButton" Content="Clear" Style="{StaticResource OutlineButton}" Height="38" MinHeight="38" MinWidth="70" Margin="0,16,12,6" VerticalAlignment="Bottom" />
+                <TextBlock x:Name="ResultCountText" Text="" FontSize="11" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="4,14,0,6" />
+            </WrapPanel>
+        </Border>
+
+        <!-- Data Table -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="0">
+            <DataGrid x:Name="RecordsGrid" MinHeight="340">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="DATE" Binding="{Binding Date}" Width="110" />
+                    <DataGridTextColumn Header="CLIENT &amp; PATIENT" Binding="{Binding PatientVisit}" Width="185" />
+                    <DataGridTextColumn Header="CHIEF COMPLAINT" Binding="{Binding ChiefComplaint}" Width="180" />
+                    <DataGridTextColumn Header="ASSESSMENT" Binding="{Binding Summary}" Width="210" />
+                    <DataGridTextColumn Header="TREATMENT PLAN" Binding="{Binding TreatmentPlan}" Width="230" />
+                    <DataGridTextColumn Header="FOLLOW-UP" Binding="{Binding FollowUpPlan}" Width="180" />
+                    <DataGridTextColumn x:Name="SuppliesColumn" Header="SUPPLIES USED" Binding="{Binding StockUsageSummary}" Width="170" />
+                    <DataGridTextColumn Header="STATUS" Binding="{Binding Status}" Width="105" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+    </StackPanel>
+</UserControl>

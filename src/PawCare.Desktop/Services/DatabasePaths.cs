@@ -118,20 +118,31 @@ public sealed class DatabasePaths
     public string TenantConnectionString(string tenantId) => BuildConnectionString(TenantDatabaseName(tenantId));
     public string DatabaseConnectionString(string databaseName) => BuildConnectionString(databaseName);
 
-    private string BuildConnectionString(string databaseName) => new SqlConnectionStringBuilder
+    private string BuildConnectionString(string databaseName)
     {
-        DataSource = ServerName,
-        InitialCatalog = databaseName,
-        IntegratedSecurity = true,
-        Encrypt = true,
-        TrustServerCertificate = TrustServerCertificate,
-        ConnectTimeout = 60,
-        ApplicationName = "PawCare Desktop",
-        MultipleActiveResultSets = false,
-        Pooling = true
-    }.ConnectionString;
+        var isLocal = SqlConnectionHelper.IsLocalInstance(ServerName);
+        return new SqlConnectionStringBuilder
+        {
+            DataSource = ServerName,
+            InitialCatalog = databaseName,
+            IntegratedSecurity = true,
+            Encrypt = !isLocal,
+            TrustServerCertificate = TrustServerCertificate,
+            ConnectTimeout = isLocal ? 45 : 30,
+            ConnectRetryCount = 3,
+            ConnectRetryInterval = 2,
+            MaxPoolSize = 100,
+            ApplicationName = "PawCare Desktop",
+            MultipleActiveResultSets = false,
+            Pooling = true
+        }.ConnectionString;
+    }
 
-    private static DatabaseSettings LoadSettings()
+    private static readonly Lazy<DatabaseSettings> CachedSettings = new(ReadSettingsFromDisk);
+
+    private static DatabaseSettings LoadSettings() => CachedSettings.Value;
+
+    private static DatabaseSettings ReadSettingsFromDisk()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
         if (!File.Exists(path)) return new DatabaseSettings();

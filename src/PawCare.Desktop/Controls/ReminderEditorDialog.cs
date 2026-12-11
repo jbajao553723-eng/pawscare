@@ -20,7 +20,7 @@ public sealed class ReminderEditorDialog : Window
         "Wellness recall"
     ];
 
-    public static readonly IReadOnlyList<string> ReminderChannels = ["Email", "SMS", "Phone", "Messenger"];
+    public static readonly IReadOnlyList<string> ReminderChannels = ["Email"];
     public static readonly IReadOnlyList<string> ReminderStatuses = ["Pending", "Scheduled", "Sent"];
 
     private readonly IReadOnlyList<ClientRecord> _clients;
@@ -190,7 +190,7 @@ public sealed class ReminderEditorDialog : Window
         _channelBox = new ComboBox
         {
             ItemsSource = ReminderChannels,
-            SelectedItem = source?.Channel is { Length: > 0 } ch && ReminderChannels.Contains(ch) ? ch : (smtpReady ? "Email" : "SMS"),
+            SelectedItem = "Email",
             Style = (Style)Application.Current.FindResource("FieldComboBox")
         };
         var defaultDue = existing?.DueDate ?? DateTime.Today.AddDays(1);
@@ -368,10 +368,7 @@ public sealed class ReminderEditorDialog : Window
         _linkedClient = selected;
         _clientNameBox.Text = selected.ClientName;
         _petNameBox.Text = selected.PetName;
-        if (ClientEmailService.IsValidAddress(selected.Email) && !PromotionWorkflowService.HasValidPhone(selected.Phone))
-            _channelBox.SelectedItem = "Email";
-        else if (!ClientEmailService.IsValidAddress(selected.Email) && PromotionWorkflowService.HasValidPhone(selected.Phone))
-            _channelBox.SelectedItem = "SMS";
+        _channelBox.SelectedItem = "Email";
         if (string.IsNullOrWhiteSpace(_messageBox.Text))
             _messageBox.Text = BuildSuggestedMessage();
         UpdateClientBanner();
@@ -443,14 +440,9 @@ public sealed class ReminderEditorDialog : Window
             string.Equals(x.PetName?.Trim(), ResultPetName, StringComparison.OrdinalIgnoreCase));
         if (resolved is not null) _linkedClient = resolved;
 
-        if (ResultChannel == "Email" && (resolved is null || !ClientEmailService.IsValidAddress(resolved.Email)))
+        if (resolved is null || !ClientEmailService.IsValidAddress(resolved.Email))
         {
-            _errorText.Text = "This client has no valid email address on file. Choose SMS/Phone or update their Client profile email first.";
-            return;
-        }
-        if (ResultChannel is "SMS" or "Phone" && resolved is not null && !PromotionWorkflowService.HasValidPhone(resolved.Phone))
-        {
-            _errorText.Text = $"This client has no valid phone number on file for {ResultChannel}. Choose Email or update their Client profile.";
+            _errorText.Text = "This client has no valid email address on file. Update their Client profile email first.";
             return;
         }
 

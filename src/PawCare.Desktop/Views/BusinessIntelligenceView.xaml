@@ -1,0 +1,31 @@
+<UserControl x:Class="PawCare.Desktop.Views.BusinessIntelligenceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DesignWidth="1120" d:DesignHeight="760"
+             Background="{StaticResource ContentSurfaceBrush}">
+    <StackPanel>
+        <!-- Header -->
+        <StackPanel Margin="0,0,0,18">
+            <TextBlock Text="Business intelligence"
+                       FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold"
+                       Foreground="{StaticResource ForestDarkBrush}" TextWrapping="Wrap" />
+            <TextBlock x:Name="SubtitleText" Text="Branch decision support organized into KPI, interactive clickable graphs, and Clinic Reports Center."
+                       FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- Tab Navigation Strip -->
+        <Border Background="{StaticResource SagePaleBrush}" CornerRadius="12" Padding="8" Margin="0,0,0,20">
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="KpiTabButton" Content="KPI" Style="{StaticResource OutlineButton}" MinWidth="118" Background="{StaticResource GoldBrush}" BorderBrush="{StaticResource GoldBrush}" Foreground="{StaticResource ForestDarkBrush}" />
+                <Button x:Name="GraphsTabButton" Content="Graphs" Style="{StaticResource OutlineButton}" MinWidth="118" Margin="8,0,0,0" />
+                <Button x:Name="ReportsTabButton" Content="Reports" Style="{StaticResource OutlineButton}" MinWidth="118" Margin="8,0,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Dynamic Tab Content Host -->
+        <ContentControl x:Name="TabContentHost" />
+    </StackPanel>
+</UserControl>

@@ -24,9 +24,7 @@ public static class PromotionWorkflowService
 
     public static IReadOnlyList<string> SupportedChannels { get; } =
     [
-        "SMS + Email",
-        "Email",
-        "SMS"
+        "Email"
     ];
 
     private static readonly HashSet<string> Audiences = new(SupportedAudiences, StringComparer.Ordinal);
@@ -48,7 +46,7 @@ public static class PromotionWorkflowService
             return $"Offer code {code.ToUpperInvariant()} is already used by another campaign.";
         if (string.IsNullOrWhiteSpace(offerValue)) return "Describe the offer value, such as 20% off or ₱500 off.";
         if (!Audiences.Contains(promotion.Audience)) return "Choose a supported audience segment.";
-        if (!Channels.Contains(promotion.Channel)) return "Choose Email, SMS, or SMS + Email as the delivery channel.";
+        if (!Channels.Contains(promotion.Channel)) return "Choose Email (Gmail) as the delivery channel.";
         if (promotion.EndDate.Date < promotion.StartDate.Date) return "The end date must be on or after the start date.";
         if (promotion.EndDate.Date < today.Date) return "Move the campaign end date to today or a future date.";
         if (string.IsNullOrWhiteSpace(goal)) return "Add a measurable campaign goal before submission.";
@@ -86,6 +84,11 @@ public static class PromotionWorkflowService
     public static bool NormalizeLegacyRecord(PromotionRecord promotion)
     {
         var changed = false;
+        if (!string.Equals(promotion.Channel?.Trim(), "Email", StringComparison.OrdinalIgnoreCase))
+        {
+            promotion.Channel = "Email";
+            changed = true;
+        }
         if (promotion.ContactedClientIds is null)
         {
             promotion.ContactedClientIds = [];

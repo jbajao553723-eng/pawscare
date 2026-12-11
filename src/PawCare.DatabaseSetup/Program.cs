@@ -3,6 +3,29 @@ using PawCare.Desktop.Models;
 using PawCare.Desktop.Services;
 using System.Text.Json;
 
+if (TryGetOption(args, "--seed-transactions", out var requestedTxCount))
+{
+    var targetCount = int.TryParse(requestedTxCount, out var parsed) && parsed is >= 1 and <= 10_000 ? parsed : 200;
+    var txPaths = new DatabasePaths();
+    var txMaster = new MasterDatabase(txPaths);
+    txMaster.Initialize();
+    foreach (var tenant in txMaster.GetTenants().Where(x => x.IsActive && x.Id is "tenant-a" or "tenant-b" or "tenant-c"))
+    {
+        var primaryBranch = txMaster.GetBranches(tenant.Id).FirstOrDefault(x => x.IsPrimary && x.IsActive)
+            ?? txMaster.GetBranches(tenant.Id).FirstOrDefault(x => x.IsActive);
+        if (primaryBranch is null) continue;
+        var store = new ClinicDataStore(primaryBranch.DatabasePath, tenant.Id, "transaction-seeder", "Transaction Seeder", txPaths, primaryBranch.Id);
+        store.Load();
+        store.SeedDemoTransactionsToMinimum(targetCount);
+        var promoBills = store.Data.Billing.Count(x => !string.IsNullOrWhiteSpace(x.PromotionId));
+        Console.WriteLine($"SEEDED {tenant.Code} ({tenant.SubscriptionPlanCode}) -> {primaryBranch.DatabasePath}: " +
+            $"{store.Data.Clients.Count} clients, {store.Data.Appointments.Count} appointments, {store.Data.Billing.Count} bills ({promoBills} with promos), " +
+            $"{store.Data.Inquiries.Count} inquiries, {store.Data.Feedback.Count} feedback, {store.Data.Consultations.Count} consultations, " +
+            $"{store.Data.Reminders.Count} reminders, {store.Data.Inventory.Count} inventory");
+    }
+    return;
+}
+
 if (TryGetOption(args, "--seed-demo-clients", out var requestedCount))
 {
     if (!int.TryParse(requestedCount, out var clientCount) || clientCount is < 1 or > 10_000)

@@ -1,0 +1,110 @@
+<UserControl x:Class="PawCare.Desktop.Views.InquiriesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DesignWidth="1120" d:DesignHeight="760"
+             Background="{StaticResource ContentSurfaceBrush}">
+    <StackPanel>
+        <!-- Header & Actions -->
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock x:Name="TitleText" Text="Client inquiries"
+                           FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold"
+                           Foreground="{StaticResource ForestDarkBrush}" TextWrapping="Wrap" />
+                <TextBlock x:Name="SubtitleText" Text="Capture every conversation as structured CRM data and make follow-through visible."
+                           FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="ReviewButton" Content="Review selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="116" />
+                <Button x:Name="ConvertButton" Content="Convert to booking" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" MinWidth="136" />
+                <Button x:Name="ContactButton" Content="Contact client" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="116" Visibility="Collapsed" />
+                <Button x:Name="LogButton" Content="＋ Log inquiry" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinWidth="118" />
+                <Button x:Name="ArchiveButton" Content="Archive selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="118" />
+            </StackPanel>
+        </Grid>
+
+        <!-- KPI Summary Cards -->
+        <UniformGrid Columns="4" Margin="0,0,0,18">
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi1Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Open conversations" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Live workload" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi2Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Follow-ups due" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock x:Name="Kpi2Sub" Text="All clear" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi3Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="New client leads" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Captured inquiries" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi4Value" Text="0%" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Resolution rate" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Current records" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Filter & Sort Toolbar -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,0,0,14">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SEARCH INQUIRIES" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <TextBox x:Name="SearchBox" Width="230" Height="38" Style="{StaticResource FieldTextBox}" ToolTip="Search inquiry, client, pet, contact or subject" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="STATUS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="StatusCombo" Width="140" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="PRIORITY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="PriorityCombo" Width="135" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="CATEGORY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="CategoryCombo" Width="155" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SORT BY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="SortCombo" Width="170" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <Button x:Name="ClearFiltersButton" Content="Clear" Style="{StaticResource OutlineButton}" Height="38" MinHeight="38" MinWidth="70" Margin="0,16,12,6" VerticalAlignment="Bottom" />
+                <TextBlock x:Name="ResultCountText" Text="" FontSize="11" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="4,14,0,6" />
+            </WrapPanel>
+        </Border>
+
+        <!-- Data Table -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="0">
+            <DataGrid x:Name="RecordsGrid" MinHeight="340">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="SUBJECT" Binding="{Binding Subject}" Width="220" />
+                    <DataGridTextColumn Header="CLIENT &amp; CONTACT" Binding="{Binding ClientContact}" Width="200" />
+                    <DataGridTextColumn Header="SOURCE" Binding="{Binding Source}" Width="140" />
+                    <DataGridTextColumn Header="CATEGORY" Binding="{Binding Category}" Width="125" />
+                    <DataGridTextColumn Header="PRIORITY" Binding="{Binding Priority}" Width="80" />
+                    <DataGridTextColumn Header="FOLLOW-UP" Binding="{Binding FollowUp}" Width="100" />
+                    <DataGridTextColumn Header="STATUS" Binding="{Binding Status}" Width="90" />
+                    <DataGridTextColumn Header="OWNER" Binding="{Binding Owner}" Width="110" />
+                    <DataGridTextColumn Header="LAST CONTACT" Binding="{Binding LastContact}" Width="150" />
+                    <DataGridTextColumn Header="OUTCOME" Binding="{Binding LastContactOutcome}" Width="175" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+    </StackPanel>
+</UserControl>

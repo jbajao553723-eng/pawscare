@@ -1,0 +1,102 @@
+<UserControl x:Class="PawCare.Desktop.Views.ClientsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DesignWidth="1120" d:DesignHeight="760"
+             Background="{StaticResource ContentSurfaceBrush}">
+    <StackPanel>
+        <!-- Header & Actions -->
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock x:Name="TitleText" Text="Client profiles"
+                           FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold"
+                           Foreground="{StaticResource ForestDarkBrush}" TextWrapping="Wrap" />
+                <TextBlock x:Name="SubtitleText" Text="Keep owner contact details and patient information connected."
+                           FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="OpenButton" Content="Edit selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="106" />
+                <Button x:Name="ContactButton" Content="Contact selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="118" Visibility="Collapsed" />
+                <Button x:Name="ArchiveButton" Content="Archive selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="118" />
+                <Button x:Name="AddButton" Content="＋ Add client" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinWidth="118" />
+            </StackPanel>
+        </Grid>
+
+        <!-- KPI Summary Cards -->
+        <UniformGrid Columns="4" Margin="0,0,0,18">
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi1Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Client profiles" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Active CRM records" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi2Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Complete contacts" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Phone and email" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi3Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Email contacts" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Available for visit details" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi4Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Seen in 30 days" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Recent relationships" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Search, Filter & Sort Toolbar -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,0,0,14">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SEARCH CLIENTS &amp; PATIENTS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <TextBox x:Name="SearchBox" Width="260" Height="38" Style="{StaticResource FieldTextBox}" ToolTip="Search client, pet, phone, email, allergies, or microchip" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SPECIES" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="SpeciesCombo" Width="130" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="CONSENT / ALERTS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="ConsentCombo" Width="168" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SORT BY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="SortCombo" Width="170" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <Button x:Name="ClearFiltersButton" Content="Clear" Style="{StaticResource OutlineButton}" Height="38" MinHeight="38" MinWidth="74" Margin="0,16,12,6" VerticalAlignment="Bottom" />
+                <TextBlock x:Name="ResultCountText" Text="" FontSize="11" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="4,14,0,6" />
+            </WrapPanel>
+        </Border>
+
+        <!-- Data Table -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="0">
+            <DataGrid x:Name="RecordsGrid" MinHeight="340">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="CLIENT" Binding="{Binding ClientName}" Width="170" />
+                    <DataGridTextColumn Header="PATIENT" Binding="{Binding Patient}" Width="165" />
+                    <DataGridTextColumn Header="PHONE" Binding="{Binding Phone}" Width="135" />
+                    <DataGridTextColumn Header="EMAIL" Binding="{Binding Email}" Width="200" />
+                    <DataGridTextColumn Header="LOCATION" Binding="{Binding Address}" Width="135" />
+                    <DataGridTextColumn Header="ALERTS / ALLERGIES" Binding="{Binding ClinicalAlerts}" Width="155" />
+                    <DataGridTextColumn Header="CONSENT" Binding="{Binding ConsentLabel}" Width="95" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+    </StackPanel>
+</UserControl>

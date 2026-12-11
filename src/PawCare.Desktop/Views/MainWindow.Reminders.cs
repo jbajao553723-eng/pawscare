@@ -43,7 +43,7 @@ public partial class MainWindow
 
         root.Children.Add(PageHeader(
             "Reminders & follow-ups",
-            "Track overdue and upcoming touchpoints, search and link registered clients, and deliver follow-ups by email or handoff.",
+            "Track overdue and upcoming touchpoints, search and link registered clients, and deliver follow-ups via Gmail.",
             headerActions.ToArray()));
 
         var overdueCount = Data.Reminders.Count(x => x.Status != "Sent" && x.DueDate.Date < today);
@@ -76,7 +76,7 @@ public partial class MainWindow
             copy.Children.Add(Text(
                 dueEmailCount > 0 && EmailDeliveryService.IsConfigured
                     ? $"{dueEmailCount} due email reminder{(dueEmailCount == 1 ? "" : "s")} can be sent automatically via Gmail SMTP."
-                    : "Review the Due & overdue tab to send emails or copy SMS/phone handoffs.",
+                    : "Review the Due & overdue tab to send reminders via Gmail SMTP or email draft.",
                 9.5, Brush("InkBrush")));
             bannerGrid.Children.Add(copy);
 
@@ -116,6 +116,7 @@ public partial class MainWindow
         var search = new TextBox { ToolTip = "Search client, patient, reminder type, channel or message" };
         var channelFilter = ChoiceFilter(new[] { "All channels" }.Concat(ReminderEditorDialog.ReminderChannels));
         var typeFilter = ChoiceFilter(new[] { "All types" }.Concat(ReminderEditorDialog.ReminderTypes));
+        var sortFilter = ChoiceFilter(["Urgency (overdue first)", "Due date (soonest)", "Due date (latest)", "Client (A–Z)"]);
         var resultSummary = Text(string.Empty, 9, Brush("MutedBrush"));
         resultSummary.VerticalAlignment = VerticalAlignment.Bottom;
         resultSummary.Margin = new Thickness(12, 0, 0, 9);
@@ -160,12 +161,29 @@ public partial class MainWindow
             var term = search.Text.Trim();
             var channel = channelFilter.SelectedItem?.ToString();
             var type = typeFilter.SelectedItem?.ToString();
+            var sort = sortFilter.SelectedItem?.ToString();
             view.Filter = item => item is ReminderRecord r &&
                 MatchesReminderStage(r, _reminderStageTab, today) &&
                 (string.IsNullOrEmpty(term) || Contains(r.ClientName, term) || Contains(r.PetName, term) ||
                  Contains(r.Type, term) || Contains(r.Channel, term) || Contains(r.Message, term) || Contains(r.Id, term)) &&
                 (channel == "All channels" || r.Channel == channel) &&
                 (type == "All types" || r.Type == type);
+
+            if (view is System.Windows.Data.ListCollectionView lcv)
+            {
+                lcv.CustomSort = sort switch
+                {
+                    "Due date (soonest)" => Comparer<ReminderRecord>.Create((a, b) => a.DueDate.CompareTo(b.DueDate)),
+                    "Due date (latest)" => Comparer<ReminderRecord>.Create((a, b) => b.DueDate.CompareTo(a.DueDate)),
+                    "Client (A–Z)" => Comparer<ReminderRecord>.Create((a, b) => string.Compare(a.ClientName, b.ClientName, StringComparison.OrdinalIgnoreCase)),
+                    _ => Comparer<ReminderRecord>.Create((a, b) =>
+                    {
+                        int Rank(ReminderRecord x) => x.Status == "Sent" ? 2 : x.DueDate.Date <= today ? 0 : 1;
+                        var cmp = Rank(a).CompareTo(Rank(b));
+                        return cmp != 0 ? cmp : a.DueDate.CompareTo(b.DueDate);
+                    })
+                };
+            }
 
             var visible = view.Cast<ReminderRecord>().ToArray();
             resultSummary.Text = visible.Length == 1 ? "Showing 1 reminder" : $"Showing {visible.Length} reminders";
@@ -219,6 +237,7 @@ public partial class MainWindow
         };
         channelFilter.SelectionChanged += (_, _) => ApplyFilters();
         typeFilter.SelectionChanged += (_, _) => ApplyFilters();
+        sortFilter.SelectionChanged += (_, _) => ApplyFilters();
         table.SelectionChanged += (_, _) => RenderInspector(table.SelectedItem as ReminderRecord);
         table.MouseDoubleClick += (_, _) =>
         {
@@ -226,7 +245,7 @@ public partial class MainWindow
                 OpenReminderDialog(record);
         };
 
-        root.Children.Add(BuildReminderFilterBar(search, channelFilter, typeFilter, resultSummary, ApplyFilters));
+        root.Children.Add(BuildReminderFilterBar(search, channelFilter, typeFilter, sortFilter, resultSummary, ApplyFilters));
 
         var split = new Grid();
         split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.42, GridUnitType.Star) });
@@ -250,6 +269,7 @@ public partial class MainWindow
         TextBox search,
         ComboBox channelFilter,
         ComboBox typeFilter,
+        ComboBox sortFilter,
         TextBlock resultSummary,
         Action applyFilters)
     {
@@ -306,6 +326,7 @@ public partial class MainWindow
             search.Text = string.Empty;
             channelFilter.SelectedIndex = 0;
             typeFilter.SelectedIndex = 0;
+            sortFilter.SelectedIndex = 0;
             applyFilters();
         };
         searchRow.Children.Add(clearBtn);
@@ -332,6 +353,15 @@ public partial class MainWindow
         typeGroup.Children.Add(Text("REMINDER TYPE", 8, Brush("MutedBrush"), FontWeights.SemiBold));
         typeGroup.Children.Add(typeFilter);
         controls.Children.Add(typeGroup);
+
+        sortFilter.Style = (Style)Application.Current.FindResource("FieldComboBox");
+        sortFilter.Width = 175;
+        sortFilter.Height = 38;
+        sortFilter.Margin = new Thickness(0, 5, 0, 0);
+        var sortGroup = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+        sortGroup.Children.Add(Text("SORT BY", 8, Brush("MutedBrush"), FontWeights.SemiBold));
+        sortGroup.Children.Add(sortFilter);
+        controls.Children.Add(sortGroup);
 
         toolbar.Children.Add(controls);
         Grid.SetColumn(resultSummary, 1);
@@ -414,7 +444,7 @@ public partial class MainWindow
                 Child = Text($"This reminder is {daysLate} day{(daysLate == 1 ? "" : "s")} overdue. Send it now or reschedule to a new date.", 9.5, Brush("DangerBrush"))
             });
         }
-        else if (!isSent && record.Channel == "Email" && !hasValidEmail)
+        else if (!isSent && !hasValidEmail)
         {
             panel.Children.Add(new Border
             {
@@ -422,18 +452,7 @@ public partial class MainWindow
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 9, 12, 9),
                 Margin = new Thickness(0, 0, 0, 12),
-                Child = Text("No valid email address is linked to this client. Edit the client profile or switch the reminder channel to SMS/Phone.", 9.5, Brush("ForestDarkBrush"))
-            });
-        }
-        else if (!isSent && record.Channel is "SMS" or "Phone" && !hasValidPhone)
-        {
-            panel.Children.Add(new Border
-            {
-                Background = Brush("GoldSoftBrush"),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 9, 12, 9),
-                Margin = new Thickness(0, 0, 0, 12),
-                Child = Text("No valid phone number is linked to this client. Edit the client profile or switch the reminder channel to Email.", 9.5, Brush("ForestDarkBrush"))
+                Child = Text("No valid email address is linked to this client. Update their Client profile email before sending via Gmail.", 9.5, Brush("ForestDarkBrush"))
             });
         }
 
@@ -477,11 +496,7 @@ public partial class MainWindow
         var primaryActions = new WrapPanel { Margin = new Thickness(0, 6, 0, 10) };
         if (!isSent)
         {
-            if (record.Channel == "Email")
-                primaryActions.Children.Add(CompactButton(EmailDeliveryService.IsConfigured ? "Send email now" : "Open email draft", (_, _) => OpenReminderEmail(record), true));
-            else
-                primaryActions.Children.Add(CompactButton($"Copy {record.Channel} handoff", (_, _) => CopyReminderHandoff(record, client), true));
-
+            primaryActions.Children.Add(CompactButton(EmailDeliveryService.IsConfigured ? "Send Gmail now" : "Open email draft", (_, _) => OpenReminderEmail(record), true));
             primaryActions.Children.Add(CompactButton("Mark as sent", (_, _) => MarkReminderSent(record), false));
         }
         else
@@ -570,32 +585,6 @@ public partial class MainWindow
         if (record.Status == "Pending") record.Status = "Scheduled";
         _selectedReminderId = record.Id;
         PersistAndRefresh("reminders", "calendar", "Reminder rescheduled", $"{record.ClientName} · {record.DueDisplay}");
-    }
-
-    private void CopyReminderHandoff(ReminderRecord record, ClientRecord? client)
-    {
-        var destination = record.Channel is "SMS" or "Phone"
-            ? (client is not null && PromotionWorkflowService.HasValidPhone(client.Phone) ? client.Phone.Trim() : "Phone not recorded")
-            : record.ClientName;
-        var handoff = $"{record.Channel} to {record.ClientName} ({destination})\r\nPatient: {record.PetName}\r\nType: {record.Type}\r\n\r\n{record.Message}";
-        try
-        {
-            Clipboard.SetText(handoff);
-        }
-        catch (ExternalException)
-        {
-            ShowWorkflowNotice("Clipboard unavailable", "PawCare could not copy the reminder handoff. Copy the message from the inspector instead.");
-            return;
-        }
-
-        var sent = MessageBox.Show(this,
-            $"Copied the {record.Channel} details and message for {record.ClientName}.\n\nAfter sending it through your {record.Channel} channel, choose Yes to mark this reminder as Sent.",
-            "Reminder handoff copied", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (sent != MessageBoxResult.Yes) return;
-        record.Status = "Sent";
-        record.SentUtc = DateTime.UtcNow;
-        _selectedReminderId = record.Id;
-        PersistAndRefresh("reminders", "♢", "Reminder sent", $"{record.Type} · {record.ClientName} ({record.Channel})");
     }
 
     private async void SendDueReminderEmailsAsync()

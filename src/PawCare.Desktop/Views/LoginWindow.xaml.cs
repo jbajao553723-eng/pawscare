@@ -12,6 +12,7 @@ public partial class LoginWindow : Window
     public LoginWindow()
     {
         InitializeComponent();
+        Loaded += (_, _) => _ = Task.Run(App.WarmUpDefaultServer);
     }
 
     private async void SignInButton_Click(object sender, RoutedEventArgs e)
@@ -50,7 +51,13 @@ public partial class LoginWindow : Window
             new MainWindow(session).Show();
             Close();
         }
-        catch (Exception exception) when (exception is SqlException or InvalidOperationException or UnauthorizedAccessException or IOException)
+        catch (SqlException exception)
+        {
+            ErrorText.Text = exception.Number is -2 or 258
+                ? "SQL Server took too long to respond while opening your workspace. Please click Continue to PawCare once more — if it repeats, verify that SQL Server (SQLEXPRESS) is running."
+                : $"Could not connect to the clinic database: {exception.Message}";
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or UnauthorizedAccessException or IOException)
         { ErrorText.Text = $"Could not open the selected workspace: {exception.Message}"; }
         finally
         {

@@ -14,186 +14,413 @@ public partial class MainWindow
 {
     private UIElement BuildClientsPage()
     {
-        var root = VerticalPage();
-        var table = Table(Data.Clients,
-            Column("CLIENT", nameof(ClientRecord.ClientName), 170), Column("PATIENT", nameof(ClientRecord.Patient), 160),
-            Column("PHONE", nameof(ClientRecord.Phone), 130), Column("EMAIL", nameof(ClientRecord.Email), 200),
-            Column("LOCATION", nameof(ClientRecord.Address), 140), Column("CONSENT", nameof(ClientRecord.ConsentLabel), 100));
+        var page = new ClientsView();
+        var canEdit = _session.Role is UserRole.Receptionist or UserRole.Manager or UserRole.Admin;
+        page.TitleText.Text = _session.Role == UserRole.Veterinarian ? "Patient directory" : _session.Role == UserRole.Manager ? "Client & patient directory" : "Client profiles";
+        page.SubtitleText.Text = _session.Role == UserRole.Veterinarian
+            ? "Review patient demographics, owner contacts, allergy alerts, visit history, and recent clinical context."
+            : _session.Role == UserRole.Manager
+                ? "Add or update client profiles, check clinical alerts, and coordinate operational follow-through."
+                : "Keep owner contact details, patient allergies, and medical tags connected.";
+
         void OpenSelected()
         {
-            if (table.SelectedItem is not ClientRecord record) { ShowSelectionRequired("client profile"); return; }
-            if (_session.Role is UserRole.Receptionist or UserRole.Admin) OpenClientDialog(record);
+            if (page.RecordsGrid.SelectedItem is not ClientRecord record) { ShowSelectionRequired("client profile"); return; }
+            if (canEdit) OpenClientDialog(record);
             else OpenClientRecordModal(record);
         }
-        table.MouseDoubleClick += (_, _) => OpenSelected();
-        var actions = new List<UIElement> { ActionButton(_session.Role is UserRole.Receptionist or UserRole.Admin ? "Edit selected" : "View selected", (_, _) => OpenSelected(), false) };
-        if (_session.Role == UserRole.Manager)
-            actions.Add(ActionButton("Contact selected", (_, _) => OpenClientContactModal(table.SelectedItem as ClientRecord), false));
-        if (_session.Role is UserRole.Receptionist or UserRole.Admin)
-        {
-            actions.Add(ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Clients, table.SelectedItem as ClientRecord, "clients", "client profile"), false));
-            actions.Add(ActionButton("Add client", (_, _) => OpenClientDialog()));
-        }
-        var title = _session.Role == UserRole.Veterinarian ? "Patient directory" : _session.Role == UserRole.Manager ? "Client & patient directory" : "Client profiles";
-        var subtitle = _session.Role == UserRole.Veterinarian
-            ? "Review patient demographics, owner contacts, visit history, and recent clinical context."
-            : _session.Role == UserRole.Manager
-                ? "Find client contact information and patient context before operational follow-through."
-                : "Keep owner contact details and patient information connected.";
-        root.Children.Add(PageHeader(title, subtitle, actions.ToArray()));
-        root.Children.Add(Metrics(
-            MetricCard("clients", Data.Clients.Count.ToString(), "Client profiles", "Active CRM records", Brush("SageSoftBrush")),
-            MetricCard("message", Data.Clients.Count(x => !string.IsNullOrWhiteSpace(x.Phone) && !string.IsNullOrWhiteSpace(x.Email)).ToString(), "Complete contacts", "Phone and email", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("message", Data.Clients.Count(x => !string.IsNullOrWhiteSpace(x.Email)).ToString(), "Email contacts", "Available for visit details", Brush("GoldSoftBrush")),
-            MetricCard("calendar", Data.Clients.Count(x => x.LastVisit?.Date >= DateTime.Today.AddDays(-30)).ToString(), "Seen in 30 days", "Recent relationships", Brush("SageSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search client, patient, phone or email" };
+
+        page.OpenButton.Content = canEdit ? "Edit selected" : "View selected";
+        page.OpenButton.Click += (_, _) => OpenSelected();
+        page.ContactButton.Visibility = _session.Role == UserRole.Manager ? Visibility.Visible : Visibility.Collapsed;
+        page.ContactButton.Click += (_, _) => OpenClientContactModal(page.RecordsGrid.SelectedItem as ClientRecord);
+        page.ArchiveButton.Visibility = canEdit ? Visibility.Visible : Visibility.Collapsed;
+        page.ArchiveButton.Click += (_, _) => ArchiveSelected(Data.Clients, page.RecordsGrid.SelectedItem as ClientRecord, "clients", "client profile");
+        page.AddButton.Visibility = canEdit ? Visibility.Visible : Visibility.Collapsed;
+        page.AddButton.Click += (_, _) => OpenClientDialog();
+
+        page.Kpi1Value.Text = Data.Clients.Count.ToString();
+        page.Kpi2Value.Text = Data.Clients.Count(x => !string.IsNullOrWhiteSpace(x.Phone) && !string.IsNullOrWhiteSpace(x.Email)).ToString();
+        page.Kpi3Value.Text = Data.Clients.Count(x => !string.IsNullOrWhiteSpace(x.Email)).ToString();
+        page.Kpi4Value.Text = Data.Clients.Count(x => x.LastVisit?.Date >= DateTime.Today.AddDays(-30)).ToString();
+
+        page.SpeciesCombo.ItemsSource = new[] { "All species", "Dog", "Cat", "Rabbit", "Bird", "Other" };
+        page.SpeciesCombo.SelectedIndex = 0;
+        page.ConsentCombo.ItemsSource = new[] { "All clients", "Opted in", "No consent", "Has medical alerts", "Due for return (90+d)" };
+        page.ConsentCombo.SelectedIndex = 0;
+        page.SortCombo.ItemsSource = new[] { "Name (A–Z)", "Name (Z–A)", "Last visit (newest)", "Last visit (oldest)", "Pet name (A–Z)" };
+        page.SortCombo.SelectedIndex = 0;
+
         var view = ResetView(Data.Clients);
-        search.TextChanged += (_, _) => { var term = search.Text.Trim(); view.Filter = item => item is ClientRecord c && (string.IsNullOrEmpty(term) || Contains(c.ClientName, term) || Contains(c.PetName, term) || Contains(c.Phone, term) || Contains(c.Email, term)); };
-        root.Children.Add(Toolbar(search));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
+        page.RecordsGrid.ItemsSource = view;
+        page.RecordsGrid.MouseDoubleClick += (_, _) => OpenSelected();
+        void Apply()
+        {
+            var term = page.SearchBox.Text.Trim();
+            var species = page.SpeciesCombo.SelectedItem?.ToString();
+            var consent = page.ConsentCombo.SelectedItem?.ToString();
+            var sort = page.SortCombo.SelectedItem?.ToString();
+            var cutoff90 = DateTime.Today.AddDays(-90);
+
+            view.Filter = item => item is ClientRecord c
+                && (string.IsNullOrEmpty(term) || Contains(c.ClientName, term) || Contains(c.PetName, term) || Contains(c.Phone, term) || Contains(c.Email, term) || Contains(c.Allergies, term) || Contains(c.MicrochipNumber, term) || Contains(c.Address, term))
+                && (species == "All species" || Same(c.Species, species))
+                && consent switch
+                {
+                    "Opted in" => c.MarketingConsent,
+                    "No consent" => !c.MarketingConsent,
+                    "Has medical alerts" => !string.IsNullOrWhiteSpace(c.Allergies),
+                    "Due for return (90+d)" => c.LastVisit.HasValue && c.LastVisit.Value.Date <= cutoff90,
+                    _ => true
+                };
+
+            switch (sort)
+            {
+                case "Name (Z–A)":
+                    ApplyViewSort(view, (nameof(ClientRecord.ClientName), ListSortDirection.Descending));
+                    break;
+                case "Last visit (newest)":
+                    ApplyViewSort(view, (nameof(ClientRecord.LastVisit), ListSortDirection.Descending), (nameof(ClientRecord.ClientName), ListSortDirection.Ascending));
+                    break;
+                case "Last visit (oldest)":
+                    ApplyViewSort(view, (nameof(ClientRecord.LastVisit), ListSortDirection.Ascending), (nameof(ClientRecord.ClientName), ListSortDirection.Ascending));
+                    break;
+                case "Pet name (A–Z)":
+                    ApplyViewSort(view, (nameof(ClientRecord.PetName), ListSortDirection.Ascending));
+                    break;
+                default:
+                    ApplyViewSort(view, (nameof(ClientRecord.ClientName), ListSortDirection.Ascending));
+                    break;
+            }
+            page.ResultCountText.Text = FormatFilterSummary(view, Data.Clients.Count, "client");
+        }
+        page.SearchBox.TextChanged += (_, _) => Apply();
+        page.SpeciesCombo.SelectionChanged += (_, _) => Apply();
+        page.ConsentCombo.SelectionChanged += (_, _) => Apply();
+        page.SortCombo.SelectionChanged += (_, _) => Apply();
+        page.ClearFiltersButton.Click += (_, _) =>
+        {
+            page.SearchBox.Text = string.Empty;
+            page.SpeciesCombo.SelectedIndex = 0;
+            page.ConsentCombo.SelectedIndex = 0;
+            page.SortCombo.SelectedIndex = 0;
+            Apply();
+        };
+        Apply();
+        return page;
     }
 
     private UIElement BuildAppointmentsPage()
     {
-        var root = VerticalPage();
+        var page = new AppointmentsView();
         var appointments = _session.Role == UserRole.Veterinarian
             ? Data.Appointments.Where(x => Same(x.Veterinarian, _session.Name)).ToArray()
             : Data.Appointments.ToArray();
-        var table = Table(appointments,
-            Column("DATE & TIME", nameof(AppointmentRecord.Visit), 145), Column("CLIENT & PATIENT", nameof(AppointmentRecord.ClientPatient), 180),
-            Column("SERVICE", nameof(AppointmentRecord.Service), 190), Column("VETERINARIAN", nameof(AppointmentRecord.Veterinarian), 160),
-            Column("STATUS", nameof(AppointmentRecord.Status), 100), Column("NOTES", nameof(AppointmentRecord.Notes), 240));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is AppointmentRecord record) ReviewAppointment(record); };
-        var actions = new List<UIElement> { ActionButton("Review selected", (_, _) => { if (table.SelectedItem is AppointmentRecord record) ReviewAppointment(record); else ShowSelectionRequired("appointment"); }, false) };
-        if (_session.Role == UserRole.Receptionist)
+        var canManage = _session.Role is UserRole.Receptionist or UserRole.Manager or UserRole.Admin;
+
+        page.TitleText.Text = _session.Role == UserRole.Manager ? "Customer appointments" : "Appointments";
+        page.SubtitleText.Text = _session.Role == UserRole.Manager
+            ? "Schedule visits, reassign veterinarians, check out to billing, update statuses, and send Gmail reminders."
+            : "Book visits, check out appointments directly to billing, and keep every appointment detail accurate.";
+
+        page.PoliciesButton.Click += (_, _) => OpenClinicPoliciesDialog();
+        page.EditButton.Content = canManage ? "Edit selected" : "Review selected";
+        page.EditButton.Click += (_, _) => { if (page.RecordsGrid.SelectedItem is AppointmentRecord record) ReviewAppointment(record); else ShowSelectionRequired("appointment"); };
+        page.CheckoutButton.Visibility = canManage && PageIncluded("billing") ? Visibility.Visible : Visibility.Collapsed;
+        page.CheckoutButton.Click += (_, _) => CheckoutAppointment(page.RecordsGrid.SelectedItem as AppointmentRecord);
+        page.CancelButton.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
+        page.CancelButton.Click += (_, _) => OpenCancelAppointmentDialog(page.RecordsGrid.SelectedItem as AppointmentRecord);
+        page.EmailButton.Visibility = _session.Role is UserRole.Receptionist or UserRole.Manager ? Visibility.Visible : Visibility.Collapsed;
+        page.EmailButton.Click += (_, _) => OpenAppointmentEmail(page.RecordsGrid.SelectedItem as AppointmentRecord);
+        page.ArchiveButton.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
+        page.ArchiveButton.Click += (_, _) => ArchiveSelected(Data.Appointments, page.RecordsGrid.SelectedItem as AppointmentRecord, "appointments", "appointment");
+        page.ArchivedButton.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
+        page.ArchivedButton.Click += (_, _) => OpenArchivedAppointments();
+        page.BookButton.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
+        page.BookButton.Click += (_, _) => OpenAppointmentDialog();
+
+        if (_session.Role is UserRole.Receptionist or UserRole.Manager)
         {
-            actions.Add(ActionButton("Email reminder", (_, _) => OpenAppointmentEmail(table.SelectedItem as AppointmentRecord), false));
-            actions.Add(ActionButton("＋ Book appointment", (_, _) => OpenAppointmentDialog()));
-        }
-        else if (_session.Role == UserRole.Admin)
-            actions.Add(ActionButton("＋ Book appointment", (_, _) => OpenAppointmentDialog()));
-        if (_session.Role is UserRole.Receptionist or UserRole.Admin)
-        {
-            actions.Add(ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Appointments, table.SelectedItem as AppointmentRecord, "appointments", "appointment"), false));
-            actions.Add(ActionButton("Archived appointments", (_, _) => OpenArchivedAppointments(), false));
-        }
-        root.Children.Add(PageHeader(_session.Role == UserRole.Manager ? "Customer appointments" : "Appointments",
-            _session.Role == UserRole.Manager ? "Monitor visit volume, service demand, and completion status." : "Book visits and keep every appointment detail accurate.", actions.ToArray()));
-        if (_session.Role == UserRole.Receptionist)
-        {
-            root.Children.Add(Metrics(
-                MetricCard("calendar", Data.Appointments.Count(x => x.Date.Date == DateTime.Today).ToString(), "Visits today", "Current schedule", Brush("SageSoftBrush")),
-                MetricCard("check", Data.Appointments.Count(x => x.Date.Date == DateTime.Today && x.Status == "Checked in").ToString(), "Checked in", "Ready for care", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-                MetricCard("calendar", Data.Appointments.Count(x => x.Date.Date >= DateTime.Today && x.Status == "Confirmed").ToString(), "Confirmed", "Upcoming visits", Brush("GoldSoftBrush")),
-                MetricCard("reminder", Data.Appointments.Count(x => x.Date.Date >= DateTime.Today && x.Status is "Scheduled" or "Pending").ToString(), "Need confirmation", "Follow-up queue", new SolidColorBrush(Color.FromRgb(248, 233, 231)))));
+            page.Kpi1Value.Text = Data.Appointments.Count(x => x.Date.Date == DateTime.Today).ToString();
+            page.Kpi2Value.Text = Data.Appointments.Count(x => x.Date.Date == DateTime.Today && x.Status == "Checked in").ToString();
+            page.Kpi3Value.Text = Data.Appointments.Count(x => x.Date.Date >= DateTime.Today && x.Status == "Confirmed").ToString();
+            page.Kpi4Value.Text = Data.Appointments.Count(x => x.Date.Date >= DateTime.Today && x.Status is "Scheduled" or "Pending").ToString();
         }
         else if (_session.Role == UserRole.Veterinarian)
         {
             var appointmentIdsWithRecords = Data.Consultations.Where(x => Same(x.Veterinarian, _session.Name)).Select(x => x.AppointmentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            root.Children.Add(Metrics(
-                MetricCard("calendar", appointments.Count(x => x.Date.Date == DateTime.Today).ToString(), "Assigned today", "Clinical schedule", Brush("SageSoftBrush")),
-                MetricCard("check", appointments.Count(x => x.Date.Date == DateTime.Today && x.Status == "Checked in").ToString(), "Checked in", "Ready for assessment", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-                MetricCard("records", appointments.Count(x => x.Date.Date <= DateTime.Today && !appointmentIdsWithRecords.Contains(x.Id)).ToString(), "Records to start", "Clinical documentation", Brush("GoldSoftBrush")),
-                MetricCard("medical", appointments.Count(x => x.Status == "Completed").ToString(), "Completed visits", "Current schedule", new SolidColorBrush(Color.FromRgb(232, 242, 244)))));
+            page.Kpi1Value.Text = appointments.Count(x => x.Date.Date == DateTime.Today).ToString();
+            page.Kpi1Label.Text = "Assigned today"; page.Kpi1Sub.Text = "Clinical schedule";
+            page.Kpi2Value.Text = appointments.Count(x => x.Date.Date == DateTime.Today && x.Status == "Checked in").ToString();
+            page.Kpi2Label.Text = "Checked in"; page.Kpi2Sub.Text = "Ready for assessment";
+            page.Kpi3Value.Text = appointments.Count(x => x.Date.Date <= DateTime.Today && !appointmentIdsWithRecords.Contains(x.Id)).ToString();
+            page.Kpi3Label.Text = "Records to start"; page.Kpi3Sub.Text = "Clinical documentation";
+            page.Kpi4Value.Text = appointments.Count(x => x.Status == "Completed").ToString();
+            page.Kpi4Label.Text = "Completed visits"; page.Kpi4Sub.Text = "Current schedule";
         }
-        var search = new TextBox { ToolTip = "Search client, patient, service or veterinarian" };
-        var filter = ChoiceFilter(["All statuses", "Scheduled", "Confirmed", "Checked in", "Pending", "Completed", "Cancelled"]);
+        else
+        {
+            page.MetricsPanel.Visibility = Visibility.Collapsed;
+        }
+
+        page.StatusCombo.ItemsSource = new[] { "All statuses", "Scheduled", "Confirmed", "Checked in", "Pending", "Completed", "Cancelled", "No-show" };
+        page.StatusCombo.SelectedIndex = 0;
+        page.DateRangeCombo.ItemsSource = new[] { "All dates", "Today", "Upcoming", "Past 7 days", "Past 30 days", "Cancelled & No-show" };
+        page.DateRangeCombo.SelectedIndex = 0;
+        var vets = new[] { "All veterinarians" }
+            .Concat(appointments.Select(x => x.Veterinarian).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x))
+            .ToArray();
+        page.VetCombo.ItemsSource = vets;
+        page.VetCombo.SelectedIndex = 0;
+        page.VetFilterGroup.Visibility = _session.Role == UserRole.Veterinarian ? Visibility.Collapsed : Visibility.Visible;
+        page.SortCombo.ItemsSource = new[] { "Date (newest)", "Date (oldest)", "Time (earliest)", "Client (A–Z)", "Status" };
+        page.SortCombo.SelectedIndex = 0;
+
         var view = ResetView(appointments);
-        void Apply() { var term = search.Text.Trim(); var status = filter.SelectedItem?.ToString(); view.Filter = item => item is AppointmentRecord a && (string.IsNullOrEmpty(term) || Contains(a.ClientName, term) || Contains(a.PetName, term) || Contains(a.Service, term) || Contains(a.Veterinarian, term)) && (status == "All statuses" || a.Status == status); }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
+        page.RecordsGrid.ItemsSource = view;
+        page.RecordsGrid.MouseDoubleClick += (_, _) => { if (page.RecordsGrid.SelectedItem is AppointmentRecord record) ReviewAppointment(record); };
+        void Apply()
+        {
+            var term = page.SearchBox.Text.Trim();
+            var status = page.StatusCombo.SelectedItem?.ToString();
+            var range = page.DateRangeCombo.SelectedItem?.ToString();
+            var vet = page.VetCombo.SelectedItem?.ToString();
+            var sort = page.SortCombo.SelectedItem?.ToString();
+            var today = DateTime.Today;
+
+            view.Filter = item => item is AppointmentRecord a
+                && (string.IsNullOrEmpty(term) || Contains(a.ClientName, term) || Contains(a.PetName, term) || Contains(a.Service, term) || Contains(a.Veterinarian, term) || Contains(a.CancellationReason, term) || Contains(a.Notes, term))
+                && (status == "All statuses" || a.Status == status)
+                && (vet == "All veterinarians" || Same(a.Veterinarian, vet))
+                && range switch
+                {
+                    "Today" => a.Date.Date == today,
+                    "Upcoming" => a.Date.Date >= today && a.Status is not ("Cancelled" or "No-show" or "Completed"),
+                    "Past 7 days" => a.Date.Date >= today.AddDays(-7) && a.Date.Date <= today,
+                    "Past 30 days" => a.Date.Date >= today.AddDays(-30) && a.Date.Date <= today,
+                    "Cancelled & No-show" => a.Status is "Cancelled" or "No-show",
+                    _ => true
+                };
+
+            switch (sort)
+            {
+                case "Date (oldest)":
+                    ApplyViewSort(view, (nameof(AppointmentRecord.Date), ListSortDirection.Ascending), (nameof(AppointmentRecord.Time), ListSortDirection.Ascending));
+                    break;
+                case "Time (earliest)":
+                    ApplyViewSort(view, (nameof(AppointmentRecord.Time), ListSortDirection.Ascending), (nameof(AppointmentRecord.Date), ListSortDirection.Descending));
+                    break;
+                case "Client (A–Z)":
+                    ApplyViewSort(view, (nameof(AppointmentRecord.ClientName), ListSortDirection.Ascending));
+                    break;
+                case "Status":
+                    ApplyViewSort(view, (nameof(AppointmentRecord.Status), ListSortDirection.Ascending), (nameof(AppointmentRecord.Date), ListSortDirection.Descending));
+                    break;
+                default:
+                    ApplyViewSort(view, (nameof(AppointmentRecord.Date), ListSortDirection.Descending), (nameof(AppointmentRecord.Time), ListSortDirection.Ascending));
+                    break;
+            }
+            page.ResultCountText.Text = FormatFilterSummary(view, appointments.Length, "appointment");
+        }
+        page.SearchBox.TextChanged += (_, _) => Apply();
+        page.StatusCombo.SelectionChanged += (_, _) => Apply();
+        page.DateRangeCombo.SelectionChanged += (_, _) => Apply();
+        page.VetCombo.SelectionChanged += (_, _) => Apply();
+        page.SortCombo.SelectionChanged += (_, _) => Apply();
+        page.ClearFiltersButton.Click += (_, _) =>
+        {
+            page.SearchBox.Text = string.Empty;
+            page.StatusCombo.SelectedIndex = 0;
+            page.DateRangeCombo.SelectedIndex = 0;
+            page.VetCombo.SelectedIndex = 0;
+            page.SortCombo.SelectedIndex = 0;
+            Apply();
+        };
+        Apply();
+        return page;
     }
 
     private UIElement BuildInquiriesPage()
     {
-        var root = VerticalPage();
+        var page = new InquiriesView();
         var open = Data.Inquiries.Count(x => x.Status is not "Resolved" and not "Closed");
         var due = Data.Inquiries.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status is not "Resolved" and not "Closed");
         var leads = Data.Inquiries.Count(x => x.Category == "New client");
         var resolvedPercent = Data.Inquiries.Count == 0 ? 0 : (Data.Inquiries.Count - open) * 100 / Data.Inquiries.Count;
-        var table = Table(Data.Inquiries,
-            Column("SUBJECT", nameof(InquiryRecord.Subject), 225), Column("CLIENT & CONTACT", nameof(InquiryRecord.ClientContact), 205),
-            Column("SOURCE", nameof(InquiryRecord.Source), 145), Column("CATEGORY", nameof(InquiryRecord.Category), 125),
-            Column("PRIORITY", nameof(InquiryRecord.Priority), 80), Column("FOLLOW-UP", nameof(InquiryRecord.FollowUp), 100),
-            Column("STATUS", nameof(InquiryRecord.Status), 90), Column("OWNER", nameof(InquiryRecord.Owner), 110),
-            Column("LAST CONTACT", nameof(InquiryRecord.LastContact), 155), Column("OUTCOME", nameof(InquiryRecord.LastContactOutcome), 180));
+
+        page.TitleText.Text = _session.Role == UserRole.Manager ? "Inquiry follow-ups" : "Client inquiries";
+        page.SubtitleText.Text = _session.Role == UserRole.Manager
+            ? "Review priority conversations, confirm ownership, and keep promised client responses on schedule."
+            : "Capture every conversation as structured CRM data and make follow-through visible.";
+
+        var canManageInquiries = _session.Role is UserRole.Receptionist or UserRole.Manager or UserRole.Admin;
         void OpenSelected()
         {
-            if (table.SelectedItem is not InquiryRecord record) { ShowSelectionRequired("inquiry"); return; }
-            if (_session.Role == UserRole.Receptionist) OpenInquiryDialog(record);
+            if (page.RecordsGrid.SelectedItem is not InquiryRecord record) { ShowSelectionRequired("inquiry"); return; }
+            if (canManageInquiries) OpenInquiryDialog(record);
             else OpenManagerInquiryModal(record);
         }
-        table.MouseDoubleClick += (_, _) => OpenSelected();
-        var actions = new List<UIElement> { ActionButton("Review selected", (_, _) => OpenSelected(), false) };
-        if (_session.Role == UserRole.Manager)
-            actions.Add(ActionButton("Contact client", (_, _) => OpenInquiryContactModal(table.SelectedItem as InquiryRecord), false));
-        if (_session.Role == UserRole.Receptionist)
-        {
-            actions.Add(ActionButton("Log inquiry", (_, _) => OpenInquiryDialog()));
-            actions.Add(ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Inquiries, table.SelectedItem as InquiryRecord, "inquiries", "inquiry"), false));
-        }
-        root.Children.Add(PageHeader(_session.Role == UserRole.Manager ? "Inquiry follow-ups" : "Client inquiries",
-            _session.Role == UserRole.Manager
-                ? "Review priority conversations, confirm ownership, and keep promised client responses on schedule."
-                : "Capture every conversation as structured CRM data and make follow-through visible.", actions.ToArray()));
-        root.Children.Add(Metrics(
-            MetricCard("message", open.ToString(), "Open conversations", "Live workload", Brush("SageSoftBrush")),
-            MetricCard("reminder", due.ToString(), "Follow-ups due", due > 0 ? "Includes overdue" : "All clear", Brush("GoldSoftBrush")),
-            MetricCard("clients", leads.ToString(), "New client leads", "Captured inquiries", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("check", $"{resolvedPercent}%", "Resolution rate", "Current records", Brush("SageSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search inquiry, client, pet, contact or subject" };
-        var filter = ChoiceFilter(["All statuses", "New", "Open", "Follow-up", "Resolved", "Closed"]);
+
+        page.ReviewButton.Click += (_, _) => OpenSelected();
+        page.ConvertButton.Visibility = canManageInquiries && PageIncluded("appointments") ? Visibility.Visible : Visibility.Collapsed;
+        page.ConvertButton.Click += (_, _) => ConvertInquiryToBooking(page.RecordsGrid.SelectedItem as InquiryRecord);
+        page.ContactButton.Visibility = _session.Role == UserRole.Manager ? Visibility.Visible : Visibility.Collapsed;
+        page.ContactButton.Click += (_, _) => OpenInquiryContactModal(page.RecordsGrid.SelectedItem as InquiryRecord);
+        page.LogButton.Visibility = canManageInquiries ? Visibility.Visible : Visibility.Collapsed;
+        page.LogButton.Click += (_, _) => OpenInquiryDialog();
+        page.ArchiveButton.Visibility = canManageInquiries ? Visibility.Visible : Visibility.Collapsed;
+        page.ArchiveButton.Click += (_, _) => ArchiveSelected(Data.Inquiries, page.RecordsGrid.SelectedItem as InquiryRecord, "inquiries", "inquiry");
+
+        page.Kpi1Value.Text = open.ToString();
+        page.Kpi2Value.Text = due.ToString();
+        page.Kpi2Sub.Text = due > 0 ? "Includes overdue" : "All clear";
+        page.Kpi3Value.Text = leads.ToString();
+        page.Kpi4Value.Text = $"{resolvedPercent}%";
+
+        page.StatusCombo.ItemsSource = new[] { "All statuses", "New", "Open", "Follow-up", "Resolved", "Closed" };
+        page.StatusCombo.SelectedIndex = 0;
+        page.PriorityCombo.ItemsSource = new[] { "All priorities", "Urgent", "High", "Medium", "Low" };
+        page.PriorityCombo.SelectedIndex = 0;
+        page.CategoryCombo.ItemsSource = new[] { "All categories", "Appointment", "New client", "Post-visit care", "Billing", "Services & pricing", "Promotion", "Other" };
+        page.CategoryCombo.SelectedIndex = 0;
+        page.SortCombo.ItemsSource = new[] { "Newest first", "Follow-up due soonest", "Priority (Urgent first)", "Client (A–Z)" };
+        page.SortCombo.SelectedIndex = 0;
+
         var view = ResetView(Data.Inquiries);
-        void Apply() { var term = search.Text.Trim(); var status = filter.SelectedItem?.ToString(); view.Filter = item => item is InquiryRecord q && (string.IsNullOrEmpty(term) || Contains(q.Subject, term) || Contains(q.ClientName, term) || Contains(q.PetName, term) || Contains(q.Contact, term) || Contains(q.Category, term)) && (status == "All statuses" || q.Status == status); }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
+        page.RecordsGrid.ItemsSource = view;
+        page.RecordsGrid.MouseDoubleClick += (_, _) => OpenSelected();
+        void Apply()
+        {
+            var term = page.SearchBox.Text.Trim();
+            var status = page.StatusCombo.SelectedItem?.ToString();
+            var priority = page.PriorityCombo.SelectedItem?.ToString();
+            var category = page.CategoryCombo.SelectedItem?.ToString();
+            var sort = page.SortCombo.SelectedItem?.ToString();
+
+            view.Filter = item => item is InquiryRecord q
+                && (string.IsNullOrEmpty(term) || Contains(q.Subject, term) || Contains(q.ClientName, term) || Contains(q.PetName, term) || Contains(q.Contact, term) || Contains(q.Category, term) || Contains(q.Owner, term))
+                && (status == "All statuses" || q.Status == status)
+                && (priority == "All priorities" || q.Priority == priority)
+                && (category == "All categories" || q.Category == category);
+
+            if (view is ListCollectionView lcv)
+            {
+                lcv.CustomSort = sort switch
+                {
+                    "Follow-up due soonest" => Comparer<InquiryRecord>.Create((a, b) =>
+                        DateTime.Compare(a.FollowUpDate ?? DateTime.MaxValue, b.FollowUpDate ?? DateTime.MaxValue)),
+                    "Priority (Urgent first)" => Comparer<InquiryRecord>.Create((a, b) =>
+                    {
+                        var cmp = PriorityWeight(a.Priority).CompareTo(PriorityWeight(b.Priority));
+                        return cmp != 0 ? cmp : b.Created.CompareTo(a.Created);
+                    }),
+                    "Client (A–Z)" => Comparer<InquiryRecord>.Create((a, b) =>
+                        string.Compare(a.ClientName, b.ClientName, StringComparison.OrdinalIgnoreCase)),
+                    _ => Comparer<InquiryRecord>.Create((a, b) => b.Created.CompareTo(a.Created))
+                };
+            }
+            page.ResultCountText.Text = FormatFilterSummary(view, Data.Inquiries.Count, "inquiry");
+        }
+        page.SearchBox.TextChanged += (_, _) => Apply();
+        page.StatusCombo.SelectionChanged += (_, _) => Apply();
+        page.PriorityCombo.SelectionChanged += (_, _) => Apply();
+        page.CategoryCombo.SelectionChanged += (_, _) => Apply();
+        page.SortCombo.SelectionChanged += (_, _) => Apply();
+        page.ClearFiltersButton.Click += (_, _) =>
+        {
+            page.SearchBox.Text = string.Empty;
+            page.StatusCombo.SelectedIndex = 0;
+            page.PriorityCombo.SelectedIndex = 0;
+            page.CategoryCombo.SelectedIndex = 0;
+            page.SortCombo.SelectedIndex = 0;
+            Apply();
+        };
+        Apply();
+        return page;
     }
 
     private UIElement BuildFeedbackIntakePage()
     {
-        var root = VerticalPage();
+        var page = new FeedbackView();
         var openComplaints = Data.Feedback.Count(x => x.CaseType == "Complaint" && x.Status is not "Reviewed" and not "Closed");
         var urgent = Data.Feedback.Count(x => x.Priority == "Urgent" && x.Status != "Closed");
         var dueToday = Data.Feedback.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status != "Closed");
         var average = Data.Feedback.Count == 0 ? 0 : Data.Feedback.Average(x => x.Rating);
-        var table = Table(Data.Feedback,
-            Column("CASE", nameof(FeedbackRecord.CaseType), 90), Column("CLIENT & CONTACT", nameof(FeedbackRecord.ClientContact), 205),
-            Column("PATIENT", nameof(FeedbackRecord.PetName), 90), Column("SOURCE", nameof(FeedbackRecord.Channel), 90),
-            Column("CATEGORY", nameof(FeedbackRecord.Category), 110), Column("PRIORITY", nameof(FeedbackRecord.Priority), 80),
-            Column("RATING", nameof(FeedbackRecord.Stars), 105), Column("FOLLOW-UP", nameof(FeedbackRecord.FollowUp), 100),
-            Column("STATUS", nameof(FeedbackRecord.Status), 90), Column("OWNER", nameof(FeedbackRecord.Owner), 110),
-            Column("CLIENT NARRATIVE", nameof(FeedbackRecord.Comment), 330));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); };
-        root.Children.Add(PageHeader("Complaints & feedback intake", "Collect the complete client experience record and route cases for accountable follow-up.",
-            ActionButton("Open selected", (_, _) => { if (table.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); else ShowSelectionRequired("client case"); }, false),
-            ActionButton("Email client", (_, _) => OpenFeedbackEmail(table.SelectedItem as FeedbackRecord), false),
-            ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Feedback, table.SelectedItem as FeedbackRecord, "feedback-intake", "client case"), false),
-            ActionButton("＋ Record case", (_, _) => OpenFeedbackDialog())));
-        root.Children.Add(Metrics(
-            MetricCard("feedback", openComplaints.ToString(), "Open complaints", "Requires follow-through", new SolidColorBrush(Color.FromRgb(248, 233, 231))),
-            MetricCard("feedback", urgent.ToString(), "Urgent cases", urgent > 0 ? "Escalate today" : "All clear", Brush("GoldSoftBrush")),
-            MetricCard("reminder", dueToday.ToString(), "Follow-ups due", "Includes overdue", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("heart", $"{average:0.0}/5", "Average rating", "All collected cases", Brush("SageSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search case, client, contact, category or narrative" };
-        var filter = ChoiceFilter(["All cases", "Complaint", "Feedback", "Compliment"]);
+
+        page.TitleText.Text = "Complaints & feedback intake";
+        page.SubtitleText.Text = "Collect the complete client experience record and route cases for accountable follow-up.";
+        page.OpenButton.Content = "Open selected";
+        page.OpenButton.Click += (_, _) => { if (page.RecordsGrid.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); else ShowSelectionRequired("client case"); };
+        page.SecondaryActionButton.Content = "Email client";
+        page.SecondaryActionButton.Click += (_, _) => OpenFeedbackEmail(page.RecordsGrid.SelectedItem as FeedbackRecord);
+        page.ArchiveButton.Click += (_, _) => ArchiveSelected(Data.Feedback, page.RecordsGrid.SelectedItem as FeedbackRecord, "feedback-intake", "client case");
+        page.AddButton.Content = "＋ Record case";
+        page.AddButton.Click += (_, _) => OpenFeedbackDialog();
+
+        page.Kpi1Value.Text = openComplaints.ToString();
+        page.Kpi1Label.Text = "Open complaints"; page.Kpi1Sub.Text = "Requires follow-through";
+        page.Kpi2Value.Text = urgent.ToString();
+        page.Kpi2Label.Text = "Urgent cases"; page.Kpi2Sub.Text = urgent > 0 ? "Escalate today" : "All clear";
+        page.Kpi3Value.Text = dueToday.ToString();
+        page.Kpi3Label.Text = "Follow-ups due"; page.Kpi3Sub.Text = "Includes overdue";
+        page.Kpi4Value.Text = $"{average:0.0}/5";
+        page.Kpi4Label.Text = "Average rating"; page.Kpi4Sub.Text = "All collected cases";
+
+        page.PrimaryFilterCombo.ItemsSource = new[] { "All cases", "Complaint", "Feedback", "Compliment" };
+        page.PrimaryFilterCombo.SelectedIndex = 0;
+        page.SecondaryFilterGroup.Visibility = Visibility.Collapsed;
+        page.RatingCombo.ItemsSource = new[] { "All ratings", "5 stars", "4 stars", "3 stars & below", "1–2 stars" };
+        page.RatingCombo.SelectedIndex = 0;
+        page.SortCombo.ItemsSource = new[] { "Date (newest)", "Rating (lowest first)", "Rating (highest first)", "Priority (Urgent first)", "Client (A–Z)" };
+        page.SortCombo.SelectedIndex = 0;
+
         var view = ResetView(Data.Feedback);
+        page.RecordsGrid.ItemsSource = view;
+        page.RecordsGrid.MouseDoubleClick += (_, _) => { if (page.RecordsGrid.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); };
         void Apply()
         {
-            var term = search.Text.Trim();
-            var type = filter.SelectedItem?.ToString();
+            var term = page.SearchBox.Text.Trim();
+            var type = page.PrimaryFilterCombo.SelectedItem?.ToString();
+            var ratingFilter = page.RatingCombo.SelectedItem?.ToString();
+            var sort = page.SortCombo.SelectedItem?.ToString();
             view.Filter = item => item is FeedbackRecord f
                 && (string.IsNullOrEmpty(term) || Contains(f.ClientName, term) || Contains(f.Contact, term) || Contains(f.PetName, term) || Contains(f.Category, term) || Contains(f.Comment, term) || Contains(f.Owner, term))
-                && (type == "All cases" || f.CaseType == type);
+                && (type == "All cases" || f.CaseType == type)
+                && ratingFilter switch
+                {
+                    "5 stars" => f.Rating == 5,
+                    "4 stars" => f.Rating == 4,
+                    "3 stars & below" => f.Rating <= 3,
+                    "1–2 stars" => f.Rating <= 2,
+                    _ => true
+                };
+            if (view is ListCollectionView lcv)
+            {
+                lcv.CustomSort = sort switch
+                {
+                    "Rating (lowest first)" => Comparer<FeedbackRecord>.Create((a, b) => a.Rating != b.Rating ? a.Rating.CompareTo(b.Rating) : b.Date.CompareTo(a.Date)),
+                    "Rating (highest first)" => Comparer<FeedbackRecord>.Create((a, b) => a.Rating != b.Rating ? b.Rating.CompareTo(a.Rating) : b.Date.CompareTo(a.Date)),
+                    "Priority (Urgent first)" => Comparer<FeedbackRecord>.Create((a, b) => PriorityWeight(a.Priority) != PriorityWeight(b.Priority) ? PriorityWeight(a.Priority).CompareTo(PriorityWeight(b.Priority)) : b.Date.CompareTo(a.Date)),
+                    "Client (A–Z)" => Comparer<FeedbackRecord>.Create((a, b) => string.Compare(a.ClientName, b.ClientName, StringComparison.OrdinalIgnoreCase)),
+                    _ => Comparer<FeedbackRecord>.Create((a, b) => b.Date.CompareTo(a.Date))
+                };
+            }
+            page.ResultCountText.Text = FormatFilterSummary(view, Data.Feedback.Count, "case");
         }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
+        page.SearchBox.TextChanged += (_, _) => Apply();
+        page.PrimaryFilterCombo.SelectionChanged += (_, _) => Apply();
+        page.RatingCombo.SelectionChanged += (_, _) => Apply();
+        page.SortCombo.SelectionChanged += (_, _) => Apply();
+        page.ClearFiltersButton.Click += (_, _) =>
+        {
+            page.SearchBox.Text = string.Empty;
+            page.PrimaryFilterCombo.SelectedIndex = 0;
+            page.RatingCombo.SelectedIndex = 0;
+            page.SortCombo.SelectedIndex = 0;
+            Apply();
+        };
+        Apply();
+        return page;
     }
 
     private UIElement BuildSatisfactionPage()
@@ -227,47 +454,91 @@ public partial class MainWindow
 
     private UIElement BuildFeedbackPage()
     {
-        var root = VerticalPage();
+        var page = new FeedbackView();
         var urgent = Data.Feedback.Count(x => x.Priority == "Urgent" && x.Status != "Closed");
         var due = Data.Feedback.Count(x => x.FollowUpDate?.Date <= DateTime.Today && x.Status is not "Reviewed" and not "Closed");
         var unassigned = Data.Feedback.Count(x => x.Status is "Open" or "Escalated" && string.IsNullOrWhiteSpace(x.Owner));
         var contacted = Data.Feedback.Count(x => x.LastContactUtc is not null);
-        var table = Table(Data.Feedback,
-            Column("DATE", nameof(FeedbackRecord.Date), 105), Column("CASE", nameof(FeedbackRecord.CaseType), 90),
-            Column("CLIENT & PATIENT", nameof(FeedbackRecord.ClientPatient), 185), Column("RATING", nameof(FeedbackRecord.Stars), 105),
-            Column("CATEGORY", nameof(FeedbackRecord.Category), 110), Column("PRIORITY", nameof(FeedbackRecord.Priority), 80),
-            Column("NARRATIVE", nameof(FeedbackRecord.Comment), 330), Column("STATUS", nameof(FeedbackRecord.Status), 90),
-            Column("ESCALATION", nameof(FeedbackRecord.Escalation), 115), Column("OWNER", nameof(FeedbackRecord.Owner), 110),
-            Column("LAST CONTACT", nameof(FeedbackRecord.LastContact), 155), Column("OUTCOME", nameof(FeedbackRecord.LastContactOutcome), 180));
-        table.MouseDoubleClick += (_, _) => { if (table.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); };
-        root.Children.Add(PageHeader("Feedback & escalations", "Review client concerns, assign follow-through, and close the loop.",
-            ActionButton("Review selected", (_, _) => { if (table.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); else ShowSelectionRequired("client case"); }, false),
-            ActionButton("Contact client", (_, _) => OpenFeedbackContactModal(table.SelectedItem as FeedbackRecord), false),
-            ActionButton("Archive selected", (_, _) => ArchiveSelected(Data.Feedback, table.SelectedItem as FeedbackRecord, "feedback", "client case"), false),
-            ActionButton("＋ Record feedback", (_, _) => OpenFeedbackDialog())));
-        root.Children.Add(Metrics(
-            MetricCard("feedback", urgent.ToString(), "Urgent escalations", urgent > 0 ? "Act today" : "Queue is clear", new SolidColorBrush(Color.FromRgb(248, 233, 231))),
-            MetricCard("reminder", due.ToString(), "Follow-ups due", "Today or overdue", Brush("GoldSoftBrush")),
-            MetricCard("staff", unassigned.ToString(), "Unassigned cases", unassigned > 0 ? "Assign an owner" : "Ownership complete", new SolidColorBrush(Color.FromRgb(232, 242, 244))),
-            MetricCard("message", contacted.ToString(), "Cases contacted", "Recorded client touchpoints", Brush("SageSoftBrush"))));
-        var search = new TextBox { ToolTip = "Search client, patient, category, owner or comment" };
-        var filter = ChoiceFilter(["All statuses", "Open", "Escalated", "Reviewed", "Closed"]);
-        var priorityFilter = ChoiceFilter(["All priorities", "Urgent", "High", "Medium", "Low"]);
+
+        page.TitleText.Text = "Feedback & escalations";
+        page.SubtitleText.Text = "Review client concerns, assign follow-through, and close the loop.";
+        page.OpenButton.Content = "Review selected";
+        page.OpenButton.Click += (_, _) => { if (page.RecordsGrid.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); else ShowSelectionRequired("client case"); };
+        page.SecondaryActionButton.Content = "Contact client";
+        page.SecondaryActionButton.Click += (_, _) => OpenFeedbackContactModal(page.RecordsGrid.SelectedItem as FeedbackRecord);
+        page.ArchiveButton.Click += (_, _) => ArchiveSelected(Data.Feedback, page.RecordsGrid.SelectedItem as FeedbackRecord, "feedback", "client case");
+        page.AddButton.Content = "＋ Record feedback";
+        page.AddButton.Click += (_, _) => OpenFeedbackDialog();
+
+        page.Kpi1Value.Text = urgent.ToString();
+        page.Kpi1Label.Text = "Urgent escalations"; page.Kpi1Sub.Text = urgent > 0 ? "Act today" : "Queue is clear";
+        page.Kpi2Value.Text = due.ToString();
+        page.Kpi2Label.Text = "Follow-ups due"; page.Kpi2Sub.Text = "Today or overdue";
+        page.Kpi3Value.Text = unassigned.ToString();
+        page.Kpi3Label.Text = "Unassigned cases"; page.Kpi3Sub.Text = unassigned > 0 ? "Assign an owner" : "Ownership complete";
+        page.Kpi4Value.Text = contacted.ToString();
+        page.Kpi4Label.Text = "Cases contacted"; page.Kpi4Sub.Text = "Recorded client touchpoints";
+
+        page.PrimaryFilterCombo.ItemsSource = new[] { "All statuses", "Open", "Escalated", "Reviewed", "Closed" };
+        page.PrimaryFilterCombo.SelectedIndex = 0;
+        page.SecondaryFilterCombo.ItemsSource = new[] { "All priorities", "Urgent", "High", "Medium", "Low" };
+        page.SecondaryFilterCombo.SelectedIndex = 0;
+        page.RatingCombo.ItemsSource = new[] { "All ratings", "5 stars", "4 stars", "3 stars & below", "1–2 stars" };
+        page.RatingCombo.SelectedIndex = 0;
+        page.SortCombo.ItemsSource = new[] { "Date (newest)", "Rating (lowest first)", "Rating (highest first)", "Priority (Urgent first)", "Client (A–Z)" };
+        page.SortCombo.SelectedIndex = 0;
+
         var view = ResetView(Data.Feedback);
+        page.RecordsGrid.ItemsSource = view;
+        page.RecordsGrid.MouseDoubleClick += (_, _) => { if (page.RecordsGrid.SelectedItem is FeedbackRecord record) OpenFeedbackDialog(record); };
         void Apply()
         {
-            var term = search.Text.Trim();
-            var status = filter.SelectedItem?.ToString();
-            var priority = priorityFilter.SelectedItem?.ToString();
+            var term = page.SearchBox.Text.Trim();
+            var status = page.PrimaryFilterCombo.SelectedItem?.ToString();
+            var priority = page.SecondaryFilterCombo.SelectedItem?.ToString();
+            var ratingFilter = page.RatingCombo.SelectedItem?.ToString();
+            var sort = page.SortCombo.SelectedItem?.ToString();
             view.Filter = item => item is FeedbackRecord f
                 && (string.IsNullOrEmpty(term) || Contains(f.CaseType, term) || Contains(f.ClientName, term) || Contains(f.PetName, term) || Contains(f.Category, term) || Contains(f.Priority, term) || Contains(f.Comment, term) || Contains(f.Owner, term))
                 && (status == "All statuses" || f.Status == status)
-                && (priority == "All priorities" || f.Priority == priority);
+                && (priority == "All priorities" || f.Priority == priority)
+                && ratingFilter switch
+                {
+                    "5 stars" => f.Rating == 5,
+                    "4 stars" => f.Rating == 4,
+                    "3 stars & below" => f.Rating <= 3,
+                    "1–2 stars" => f.Rating <= 2,
+                    _ => true
+                };
+            if (view is ListCollectionView lcv)
+            {
+                lcv.CustomSort = sort switch
+                {
+                    "Rating (lowest first)" => Comparer<FeedbackRecord>.Create((a, b) => a.Rating != b.Rating ? a.Rating.CompareTo(b.Rating) : b.Date.CompareTo(a.Date)),
+                    "Rating (highest first)" => Comparer<FeedbackRecord>.Create((a, b) => a.Rating != b.Rating ? b.Rating.CompareTo(a.Rating) : b.Date.CompareTo(a.Date)),
+                    "Priority (Urgent first)" => Comparer<FeedbackRecord>.Create((a, b) => PriorityWeight(a.Priority) != PriorityWeight(b.Priority) ? PriorityWeight(a.Priority).CompareTo(PriorityWeight(b.Priority)) : b.Date.CompareTo(a.Date)),
+                    "Client (A–Z)" => Comparer<FeedbackRecord>.Create((a, b) => string.Compare(a.ClientName, b.ClientName, StringComparison.OrdinalIgnoreCase)),
+                    _ => Comparer<FeedbackRecord>.Create((a, b) => b.Date.CompareTo(a.Date))
+                };
+            }
+            page.ResultCountText.Text = FormatFilterSummary(view, Data.Feedback.Count, "case");
         }
-        search.TextChanged += (_, _) => Apply(); filter.SelectionChanged += (_, _) => Apply(); priorityFilter.SelectionChanged += (_, _) => Apply();
-        root.Children.Add(Toolbar(search, filter, priorityFilter));
-        root.Children.Add(Panel(table, new Thickness(0)));
-        return root;
+        page.SearchBox.TextChanged += (_, _) => Apply();
+        page.PrimaryFilterCombo.SelectionChanged += (_, _) => Apply();
+        page.SecondaryFilterCombo.SelectionChanged += (_, _) => Apply();
+        page.RatingCombo.SelectionChanged += (_, _) => Apply();
+        page.SortCombo.SelectionChanged += (_, _) => Apply();
+        page.ClearFiltersButton.Click += (_, _) =>
+        {
+            page.SearchBox.Text = string.Empty;
+            page.PrimaryFilterCombo.SelectedIndex = 0;
+            page.SecondaryFilterCombo.SelectedIndex = 0;
+            page.RatingCombo.SelectedIndex = 0;
+            page.SortCombo.SelectedIndex = 0;
+            Apply();
+        };
+        Apply();
+        return page;
     }
 
     private UIElement BuildReportsPage()
@@ -562,7 +833,7 @@ public partial class MainWindow
 
     private void ReviewAppointment(AppointmentRecord record)
     {
-        if (_session.Role is UserRole.Receptionist or UserRole.Admin)
+        if (_session.Role is UserRole.Receptionist or UserRole.Manager or UserRole.Admin)
         {
             OpenAppointmentDialog(record);
             return;
@@ -615,6 +886,77 @@ public partial class MainWindow
         var record = labels[dialog.Text("appointment")];
         Data.Appointments.Add(record);
         PersistAndRefresh("appointments", "calendar", "Appointment restored", $"{record.PetName} · {record.Service}");
+    }
+
+    private void CheckoutAppointment(AppointmentRecord? record)
+    {
+        if (record is null) { ShowSelectionRequired("appointment"); return; }
+        if (!RequireSubscribed("billing")) return;
+        if (record.Status is "Cancelled" or "No-show")
+        {
+            ShowWorkflowNotice($"{record.Status} visit", $"{record.Status} appointments cannot be billed directly as completed visits. Re-open the appointment first if the client arrived, or use Cancel / No-show to issue a policy-fee invoice.");
+            return;
+        }
+        var existingPaid = Data.Billing.FirstOrDefault(x => Same(x.AppointmentId, record.Id) && x.PaymentStatus is "Paid" or "Partial");
+        if (existingPaid is not null)
+        {
+            var result = MessageBox.Show(this,
+                $"This visit ({record.Id}) already has a {existingPaid.PaymentStatus.ToLowerInvariant()} invoice ({existingPaid.Id} · {existingPaid.FinalDisplay}).\n\nClick Yes to open the existing invoice, or No to create an additional invoice.",
+                "Existing bill found", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (result == MessageBoxResult.Cancel) return;
+            if (result == MessageBoxResult.Yes) { OpenBillingDialog(existingPaid); return; }
+        }
+        OpenBillingDialog(preselectedAppointment: record);
+    }
+
+    private void ConvertInquiryToBooking(InquiryRecord? inquiry)
+    {
+        if (inquiry is null) { ShowSelectionRequired("inquiry"); return; }
+        if (!RequireSubscribed("appointments")) return;
+
+        var matchedClient = Data.Clients.FirstOrDefault(x =>
+            (!string.IsNullOrWhiteSpace(inquiry.Contact) && Same(x.Email, inquiry.Contact))
+            || (Same(x.ClientName, inquiry.ClientName) && (string.IsNullOrWhiteSpace(inquiry.PetName) || Same(x.PetName, inquiry.PetName))));
+
+        if (matchedClient is null)
+        {
+            if (MessageBox.Show(this,
+                $"{inquiry.ClientName} is not registered in Client profiles yet.\n\nCreate a client profile automatically from this inquiry and proceed to Book appointment?",
+                "Register client & book", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            var isEmail = Services.ClientEmailService.IsValidAddress(inquiry.Contact);
+            matchedClient = new ClientRecord
+            {
+                Id = _store.NextId("CL", 1050, Data.Clients.Count),
+                ClientName = string.IsNullOrWhiteSpace(inquiry.ClientName) ? "Walk-in Client" : inquiry.ClientName.Trim(),
+                Email = isEmail ? inquiry.Contact.Trim() : string.Empty,
+                Phone = isEmail ? "0917-000-0000" : inquiry.Contact.Trim(),
+                Address = "Local clinic client",
+                PetName = string.IsNullOrWhiteSpace(inquiry.PetName) ? "Pet" : inquiry.PetName.Trim(),
+                Species = "Dog",
+                Breed = "Mixed",
+                Sex = "Unknown",
+                MarketingConsent = inquiry.CommunicationConsent
+            };
+            Data.Clients.Insert(0, matchedClient);
+            PersistAndRefresh("inquiries", "●", "Lead converted to client", $"{matchedClient.ClientName} · {matchedClient.PetName}");
+        }
+
+        var notes = string.IsNullOrWhiteSpace(inquiry.Details)
+            ? $"From inquiry {inquiry.Id}: {inquiry.Subject}"
+            : $"From inquiry {inquiry.Id}: {inquiry.Subject} — {inquiry.Details}";
+        if (OpenAppointmentDialog(preselectedClient: matchedClient, preselectedNotes: notes))
+        {
+            if (inquiry.Status is not ("Resolved" or "Closed"))
+            {
+                inquiry.Status = "Resolved";
+                inquiry.FollowUpDate = null;
+                inquiry.LastContactOutcome = "Converted to scheduled appointment";
+                inquiry.LastContactUtc = DateTime.UtcNow;
+                PersistAndRefresh("appointments", "▣", "Inquiry converted to booking", $"{inquiry.ClientName} · {inquiry.Id}");
+            }
+        }
     }
 
     private void ArchiveSelected<T>(System.Collections.ObjectModel.ObservableCollection<T> collection, T? record, string page, string label) where T : class

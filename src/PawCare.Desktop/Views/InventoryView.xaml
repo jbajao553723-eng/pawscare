@@ -1,0 +1,112 @@
+<UserControl x:Class="PawCare.Desktop.Views.InventoryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DesignWidth="1120" d:DesignHeight="760"
+             Background="{StaticResource ContentSurfaceBrush}">
+    <StackPanel>
+        <!-- Header & Actions -->
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Inventory"
+                           FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold"
+                           Foreground="{StaticResource ForestDarkBrush}" TextWrapping="Wrap" />
+                <TextBlock Text="Track clinic supplies, vaccines, batch numbers, expiry dates, and stock levels."
+                           FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="UpdateButton" Content="Update selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="118" />
+                <Button x:Name="ArchiveButton" Content="Archive selected" Style="{StaticResource OutlineButton}" Margin="8,0,0,0" MinWidth="118" />
+                <Button x:Name="AddButton" Content="＋ Add item" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" MinWidth="118" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Expiry Alert Banner -->
+        <Border x:Name="AlertBanner" Background="#FDECEA" BorderBrush="#DC8C86" BorderThickness="1"
+                CornerRadius="12" Padding="16,12" Margin="0,0,0,16" Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock x:Name="AlertTitleText" Text="Expiry safety alert" FontSize="12" FontWeight="Bold" Foreground="#8A2620" />
+                <TextBlock x:Name="AlertBodyText" Text="Review expired or expiring supplies before clinical use." FontSize="11" Foreground="#8A2620" Margin="0,3,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <!-- KPI Summary Cards -->
+        <UniformGrid Columns="4" Margin="0,0,0,18">
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi1Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Tracked items" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="Local clinic supplies" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi2Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Expired / expiring" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock x:Name="Kpi2Sub" Text="No expiry alerts" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16" Margin="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi3Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Low / out of stock" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="At or below reorder level" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="18,16">
+                <StackPanel>
+                    <TextBlock x:Name="Kpi4Value" Text="0" FontFamily="{StaticResource DisplayFont}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource ForestDarkBrush}" />
+                    <TextBlock Text="Healthy stock" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" Margin="0,6,0,0" />
+                    <TextBlock Text="In stock &amp; fresh" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,2,0,0" />
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Filter & Sort Toolbar -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,0,0,14">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SEARCH SUPPLIES" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <TextBox x:Name="SearchBox" Width="240" Height="38" Style="{StaticResource FieldTextBox}" ToolTip="Search item name, category, or batch / lot number" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="STOCK STATUS" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="FilterCombo" Width="160" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="CATEGORY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="CategoryCombo" Width="140" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <StackPanel Margin="0,0,12,6">
+                    <TextBlock Text="SORT BY" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,5" />
+                    <ComboBox x:Name="SortCombo" Width="180" Height="38" Style="{StaticResource FieldComboBox}" />
+                </StackPanel>
+                <Button x:Name="ClearFiltersButton" Content="Clear" Style="{StaticResource OutlineButton}" Height="38" MinHeight="38" MinWidth="70" Margin="0,16,12,6" VerticalAlignment="Bottom" />
+                <TextBlock x:Name="ResultCountText" Text="" FontSize="11" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="4,14,0,6" />
+            </WrapPanel>
+        </Border>
+
+        <!-- Data Table -->
+        <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="0">
+            <DataGrid x:Name="RecordsGrid" MinHeight="340">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="ITEM" Binding="{Binding ItemName}" Width="195" />
+                    <DataGridTextColumn Header="CATEGORY" Binding="{Binding Category}" Width="110" />
+                    <DataGridTextColumn Header="BATCH / LOT" Binding="{Binding BatchDisplay}" Width="125" />
+                    <DataGridTextColumn Header="EXPIRY DATE" Binding="{Binding ExpiryDisplay}" Width="115" />
+                    <DataGridTextColumn Header="QUANTITY" Binding="{Binding Quantity}" Width="85" />
+                    <DataGridTextColumn Header="UNIT" Binding="{Binding Unit}" Width="85" />
+                    <DataGridTextColumn Header="REORDER LEVEL" Binding="{Binding ReorderLevel}" Width="115" />
+                    <DataGridTextColumn Header="STATUS" Binding="{Binding StockStatus}" Width="120" />
+                    <DataGridTextColumn Header="UPDATED" Binding="{Binding Updated}" Width="145" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+    </StackPanel>
+</UserControl>

@@ -22,6 +22,9 @@ public partial class MainWindow
                 new("breed", "Breed", Value: existing?.Breed),
                 new("sex", "Sex", FieldKind.Choice, existing?.Sex ?? "Male", ["Male", "Female", "Unknown"]),
                 new("birthday", "Birthday", FieldKind.Date, existing?.Birthday, Required: false),
+                new("weight", "Weight (kg)", Value: existing?.WeightKg, Required: false, Help: "Latest recorded patient weight (for example, 6.5 kg)."),
+                new("microchip", "Microchip / Tag #", Value: existing?.MicrochipNumber, Required: false, Help: "Optional clinic tag or ISO microchip ID."),
+                new("allergies", "Allergies / Medical alerts", Value: existing?.Allergies, Required: false, Help: "Known medication, food, or grooming sensitivities shown to vets.", SpanColumns: true),
                 new("consent", "Client consents to clinic reminders and promotional offers (required to appear in Promotions).", FieldKind.CheckBox, existing?.MarketingConsent ?? true, Required: false, SpanColumns: true)
             ],
             validate: values =>
@@ -41,7 +44,8 @@ public partial class MainWindow
         var record = existing ?? new ClientRecord { Id = _store.NextId("CL", 1050, Data.Clients.Count) };
         record.ClientName = dialog.Text("client"); record.Phone = dialog.Text("phone"); record.Email = dialog.Text("email"); record.Address = dialog.Text("address");
         record.PetName = dialog.Text("pet"); record.Species = dialog.Text("species"); record.Breed = dialog.Text("breed"); record.Sex = dialog.Text("sex");
-        record.Birthday = dialog.Date("birthday"); record.MarketingConsent = dialog.Bool("consent");
+        record.Birthday = dialog.Date("birthday"); record.WeightKg = dialog.Text("weight"); record.MicrochipNumber = dialog.Text("microchip");
+        record.Allergies = dialog.Text("allergies"); record.MarketingConsent = dialog.Bool("consent");
         if (existing is null)
             Data.Clients.Insert(0, record);
         else
@@ -50,40 +54,8 @@ public partial class MainWindow
         PersistAndRefresh("clients", "●", existing is null ? "New client added" : "Client profile updated", $"{record.ClientName} · {record.PetName}");
     }
 
-    private void PropagateClientProfileChanges(ClientRecord updated, string? oldName, string? oldPet, string? oldPhone, string? oldEmail)
-    {
-        foreach (var appointment in Data.Appointments.Where(x => x.ClientId == updated.Id || (Same(x.ClientName, oldName) && Same(x.PetName, oldPet))))
-        {
-            appointment.ClientId = updated.Id;
-            appointment.ClientName = updated.ClientName;
-            appointment.PetName = updated.PetName;
-        }
-        foreach (var inquiry in Data.Inquiries.Where(x => Same(x.ClientName, oldName) && (string.IsNullOrWhiteSpace(x.PetName) || Same(x.PetName, oldPet))))
-        {
-            inquiry.ClientName = updated.ClientName;
-            if (!string.IsNullOrWhiteSpace(inquiry.PetName)) inquiry.PetName = updated.PetName;
-            if (Same(inquiry.Contact, oldEmail) && !string.IsNullOrWhiteSpace(updated.Email)) inquiry.Contact = updated.Email;
-            else if (Same(inquiry.Contact, oldPhone) && !string.IsNullOrWhiteSpace(updated.Phone)) inquiry.Contact = updated.Phone;
-        }
-        foreach (var reminder in Data.Reminders.Where(x => x.ClientId == updated.Id || (Same(x.ClientName, oldName) && Same(x.PetName, oldPet))))
-        {
-            reminder.ClientId = updated.Id;
-            reminder.ClientName = updated.ClientName;
-            reminder.PetName = updated.PetName;
-        }
-        foreach (var feedback in Data.Feedback.Where(x => Same(x.ClientName, oldName) && Same(x.PetName, oldPet)))
-        {
-            feedback.ClientName = updated.ClientName;
-            feedback.PetName = updated.PetName;
-            if (Same(feedback.Contact, oldEmail) && !string.IsNullOrWhiteSpace(updated.Email)) feedback.Contact = updated.Email;
-            else if (Same(feedback.Contact, oldPhone) && !string.IsNullOrWhiteSpace(updated.Phone)) feedback.Contact = updated.Phone;
-        }
-        foreach (var consultation in Data.Consultations.Where(x => Same(x.ClientName, oldName) && Same(x.PetName, oldPet)))
-        {
-            consultation.ClientName = updated.ClientName;
-            consultation.PetName = updated.PetName;
-        }
-    }
+    private void PropagateClientProfileChanges(ClientRecord updated, string? oldName, string? oldPet, string? oldPhone, string? oldEmail) =>
+        _recordController.PropagateClientProfileChanges(updated, oldName, oldPet, oldPhone, oldEmail);
 
     private Dictionary<string, ClientRecord> BuildRegisteredClientChoices(out List<string> labels, string manualOption)
     {
@@ -102,19 +74,21 @@ public partial class MainWindow
         return map;
     }
 
-    private void OpenAppointmentDialog(AppointmentRecord? existing = null)
+    private bool OpenAppointmentDialog(AppointmentRecord? existing = null, ClientRecord? preselectedClient = null, string? preselectedNotes = null)
     {
-        if (!RequireSubscribed("appointments")) return;
-        if (_session.Role is not (UserRole.Receptionist or UserRole.Admin)) return;
+        if (!RequireSubscribed("appointments")) return false;
+        if (_session.Role is not (UserRole.Receptionist or UserRole.Manager or UserRole.Admin)) return false;
         var clientMap = Data.Clients.ToDictionary(x => $"{x.ClientName} — {x.PetName} ({x.Id})", x => x, StringComparer.Ordinal);
         if (clientMap.Count == 0)
         {
             System.Windows.MessageBox.Show(this, "Add a client and patient profile before booking an appointment.", "Client profile needed", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
-            return;
+            return false;
         }
-        var selectedDisplay = existing is null
-            ? clientMap.Keys.First()
-            : clientMap.FirstOrDefault(x => x.Value.Id == existing.ClientId || (Same(x.Value.ClientName, existing.ClientName) && Same(x.Value.PetName, existing.PetName))).Key ?? clientMap.Keys.First();
+        var selectedDisplay = existing is not null
+            ? clientMap.FirstOrDefault(x => x.Value.Id == existing.ClientId || (Same(x.Value.ClientName, existing.ClientName) && Same(x.Value.PetName, existing.PetName))).Key ?? clientMap.Keys.First()
+            : preselectedClient is not null
+                ? clientMap.FirstOrDefault(x => Same(x.Value.Id, preselectedClient.Id)).Key ?? clientMap.Keys.First()
+                : clientMap.Keys.First();
         var veterinarianOptions = _master.GetStaff(_session.TenantId, UserRole.Veterinarian)
             .Where(x => x.IsActive)
             .Select(x => x.FullName.Trim())
@@ -126,34 +100,57 @@ public partial class MainWindow
         if (veterinarianOptions.Length == 0)
         {
             System.Windows.MessageBox.Show(this, "Add or activate a veterinarian account before booking an appointment.", "Veterinarian needed", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
-            return;
+            return false;
         }
         var dialog = new RecordDialog(this, existing is null ? "Book appointment" : "Update appointment",
-            "Record the visit details needed by the front desk and care team.",
+            "Record the visit details needed by the front desk and care team. PawCare checks for veterinarian double-booking automatically.",
             [
                 new("client", "Client & patient", FieldKind.Choice, selectedDisplay, clientMap.Keys.ToArray()),
                 new("service", "Service", FieldKind.Choice, existing?.Service ?? "Annual wellness exam", ["Annual wellness exam", "Core vaccination", "Dermatology follow-up", "Dental assessment", "Senior care assessment", "Nail trim & wellness"]),
                 new("date", "Date", FieldKind.Date, existing?.Date ?? DateTime.Today),
                 new("time", "Appointment time", FieldKind.Time12, existing?.Time ?? "09:00", Help: "Choose the hour, minutes, and AM or PM."),
                 new("vet", "Veterinarian", FieldKind.Choice, existing?.Veterinarian ?? veterinarianOptions[0], veterinarianOptions),
-                new("status", "Status", FieldKind.Choice, existing?.Status ?? "Scheduled", ["Scheduled", "Confirmed", "Checked in", "Pending", "Completed", "Cancelled"]),
-                new("notes", "Appointment notes", FieldKind.Multiline, existing?.Notes, Required: false, SpanColumns: true)
-            ]);
-        if (dialog.ShowModal() != true) return;
+                new("status", "Status", FieldKind.Choice, existing?.Status ?? "Scheduled", ["Scheduled", "Confirmed", "Checked in", "Pending", "Completed", "Cancelled", "No-show"]),
+                new("notes", "Appointment notes", FieldKind.Multiline, existing?.Notes ?? preselectedNotes, Required: false, SpanColumns: true)
+            ],
+            validate: values =>
+            {
+                var status = Convert.ToString(values["status"]) ?? "Scheduled";
+                if (existing?.Status == "Completed" && status is "Cancelled" or "No-show")
+                    return "Completed visits cannot be cancelled. Use Billing → Refund / Void for payment adjustments.";
+                var date = values["date"] as DateTime? ?? DateTime.Today;
+                var time = Convert.ToString(values["time"]) ?? "09:00";
+                var vet = Convert.ToString(values["vet"]) ?? string.Empty;
+                return ClinicPolicyService.ValidateAppointmentSlot(Data.Appointments, existing, vet, date, time, status);
+            });
+        if (dialog.ShowModal() != true) return false;
 
         var client = clientMap[dialog.Text("client")];
+        var nextStatus = dialog.Text("status");
+        if (existing is null && nextStatus is not ("Cancelled" or "No-show"))
+        {
+            var priorMissed = ClinicPolicyService.CountClientMissedVisits(Data.Appointments, client.Id, client.ClientName);
+            if (priorMissed >= ClinicPolicyService.RepeatNoShowWarningThreshold)
+            {
+                if (System.Windows.MessageBox.Show(this,
+                    $"Clinic No-Show Policy Alert: {client.ClientName} has {priorMissed} prior no-show or late-cancelled visits.\n\nConfirm this booking (recommended: call to confirm 24 hours ahead)?",
+                    "Repeat missed-visit alert", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning) != System.Windows.MessageBoxResult.Yes)
+                    return false;
+            }
+        }
         var record = existing ?? new AppointmentRecord { Id = _store.NextId("AP", 2093, Data.Appointments.Count) };
         record.ClientId = client.Id; record.ClientName = client.ClientName; record.PetName = client.PetName; record.Service = dialog.Text("service");
         record.Date = dialog.Date("date") ?? DateTime.Today; record.Time = dialog.Text("time"); record.Veterinarian = dialog.Text("vet");
-        record.Status = dialog.Text("status"); record.Notes = dialog.Text("notes");
+        record.Status = nextStatus; record.Notes = dialog.Text("notes");
         if (existing is null) Data.Appointments.Add(record);
         PersistAndRefresh("appointments", "▣", existing is null ? "Appointment booked" : "Appointment updated", $"{record.PetName} · {record.Service}");
+        return true;
     }
 
     private void OpenInquiryDialog(InquiryRecord? existing = null)
     {
         if (!RequireSubscribed("inquiries")) return;
-        if (_session.Role != UserRole.Receptionist) return;
+        if (_session.Role is not (UserRole.Receptionist or UserRole.Manager or UserRole.Admin)) return;
         const string manualOption = "(New lead / enter manually)";
         var clientMap = BuildRegisteredClientChoices(out var clientLabels, manualOption);
         var matchedClientLabel = existing is null
@@ -166,18 +163,18 @@ public partial class MainWindow
                 new("registeredClient", "Registered client (auto-fill)", FieldKind.Choice, matchedClientLabel, clientLabels, Required: false,
                     Help: "Any client added in Client profiles appears here immediately and fills name, contact, pet, and consent.", SpanColumns: true),
                 new("client", "Client or lead name", Value: existing?.ClientName, Help: "Use the registered client name when available, or enter the caller's name for a new lead."),
-                new("contact", "Contact detail", Value: existing?.Contact, Help: "Enter the phone number, email address, or Messenger name used for the response."),
+                new("contact", "Gmail / email address", Value: existing?.Contact, Help: "Enter the Gmail / email address used for follow-up communication."),
                 new("pet", "Patient name", Value: existing?.PetName, Required: false, Help: "Optional when the caller has not registered a patient yet."),
-                new("channel", "Inquiry channel", FieldKind.Choice, existing?.Channel ?? "Phone", ["Phone", "Website", "Messenger", "Email", "Walk-in", "SMS"]),
+                new("channel", "Inquiry channel", FieldKind.Choice, existing?.Channel is { Length: > 0 } ch && ch != "SMS" ? ch : "Email", ["Email", "Phone", "Website", "Messenger", "Walk-in"]),
                 new("category", "Category", FieldKind.Choice, existing?.Category ?? "Appointment", ["Appointment", "New client", "Post-visit care", "Billing", "Services & pricing", "Promotion", "Other"]),
                 new("priority", "Priority", FieldKind.Choice, existing?.Priority ?? "Medium", ["Low", "Medium", "High", "Urgent"], Help: "Urgent concerns should be escalated to the clinical team."),
                 new("subject", "Subject", Value: existing?.Subject, SpanColumns: true),
                 new("details", "Conversation details", FieldKind.Multiline, existing?.Details, Help: "Capture the question, guidance given, and any promise made.", SpanColumns: true),
-                new("preferred", "Preferred response channel", FieldKind.Choice, existing?.PreferredChannel ?? "SMS", ["Phone", "SMS", "Email", "Messenger"]),
+                new("preferred", "Preferred response channel", FieldKind.Choice, "Email", ["Email"]),
                 new("followUp", "Follow-up date", FieldKind.Date, existing?.FollowUpDate ?? DateTime.Today.AddDays(1), Required: false, Help: "Required for Follow-up status. Urgent open inquiries must be followed up today."),
                 new("status", "Status", FieldKind.Choice, existing?.Status ?? "New", ["New", "Open", "Follow-up", "Resolved", "Closed"]),
                 new("owner", "Assigned owner", Value: existing?.Owner ?? _session.Name),
-                new("consent", "Client consented to receive service follow-up messages on the preferred response channel.", FieldKind.CheckBox, existing?.CommunicationConsent ?? false, Required: false, SpanColumns: true)
+                new("consent", "Client consented to receive service follow-up messages via Gmail / email.", FieldKind.CheckBox, existing?.CommunicationConsent ?? false, Required: false, SpanColumns: true)
             ],
             validate: ValidateInquiry,
             onFieldChanged: (key, dlg) =>
@@ -189,17 +186,10 @@ public partial class MainWindow
                     dlg.SetText("client", selected.ClientName);
                     dlg.SetText("pet", selected.PetName);
                     dlg.SetBool("consent", selected.MarketingConsent);
-                    if (ClientEmailService.IsValidAddress(selected.Email) && !PromotionWorkflowService.HasValidPhone(selected.Phone))
-                        dlg.SetChoice("preferred", "Email");
+                    dlg.SetChoice("preferred", "Email");
                 }
-                var preferred = dlg.CurrentText("preferred");
-                var bestContact = preferred == "Email" && ClientEmailService.IsValidAddress(selected.Email)
-                    ? selected.Email.Trim()
-                    : PromotionWorkflowService.HasValidPhone(selected.Phone)
-                        ? selected.Phone.Trim()
-                        : selected.Email.Trim();
-                if (!string.IsNullOrWhiteSpace(bestContact))
-                    dlg.SetText("contact", bestContact);
+                if (ClientEmailService.IsValidAddress(selected.Email))
+                    dlg.SetText("contact", selected.Email.Trim());
             });
         if (dialog.ShowModal() != true) return;
 
@@ -231,10 +221,8 @@ public partial class MainWindow
         var contact = (Convert.ToString(values["contact"]) ?? string.Empty).Trim();
         var followUp = values["followUp"] as DateTime?;
 
-        if (preferred == "Email" && !MailAddress.TryCreate(contact, out _))
-            return "Enter a valid email address for an email response.";
-        if (preferred is "Phone" or "SMS" && contact.Count(char.IsDigit) < 7)
-            return "Enter a valid phone number for a phone or SMS response.";
+        if (!MailAddress.TryCreate(contact, out _))
+            return "Enter a valid Gmail / email address for follow-up communication.";
         if (status == "Follow-up" && followUp is null)
             return "Choose a follow-up date before setting this inquiry to Follow-up.";
         if (status is "New" or "Open" or "Follow-up" && followUp?.Date < DateTime.Today)
@@ -259,10 +247,10 @@ public partial class MainWindow
                 new("registeredClient", "Registered client (auto-fill)", FieldKind.Choice, matchedClientLabel, clientLabels, Required: false,
                     Help: "Select any registered client to auto-fill name, email/phone, patient, and consent.", SpanColumns: true),
                 new("client", "Client name", Value: existing?.ClientName),
-                new("contact", "Contact detail", Value: existing?.Contact, Help: "Use the phone number, email address, or Messenger name the client expects PawCare to use."),
+                new("contact", "Gmail / email address", Value: existing?.Contact, Help: "Use the Gmail / email address the client expects PawCare to use for follow-up."),
                 new("pet", "Patient name", Value: existing?.PetName),
                 new("caseType", "Case type", FieldKind.Choice, existing?.CaseType ?? "Complaint", ["Complaint", "Feedback", "Compliment"]),
-                new("channel", "Collection channel", FieldKind.Choice, existing?.Channel ?? "Phone", ["Phone", "Email", "SMS", "Messenger", "Website", "Walk-in"]),
+                new("channel", "Collection channel", FieldKind.Choice, existing?.Channel is { Length: > 0 } fbCh && fbCh != "SMS" ? fbCh : "Email", ["Email", "Phone", "Messenger", "Website", "Walk-in"]),
                 new("rating", "Rating", FieldKind.Choice, (existing?.Rating ?? 5).ToString(), ["5", "4", "3", "2", "1"]),
                 new("category", "Category", FieldKind.Choice, existing?.Category ?? "Service", ["Service", "Veterinarian", "Wait time", "Billing", "Facilities", "Follow-up"]),
                 new("priority", "Priority", FieldKind.Choice, existing?.Priority ?? "Medium", ["Low", "Medium", "High", "Urgent"], Help: "Urgent complaints should be escalated to the manager immediately."),

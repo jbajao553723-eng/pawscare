@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using Microsoft.Data.SqlClient;
+using PawCare.Desktop.Controllers;
 using PawCare.Desktop.Models;
 using PawCare.Desktop.Services;
 
@@ -18,14 +19,20 @@ public partial class MainWindow : Window
     private readonly ClinicDataStore _store = App.DataStore;
     private MasterDatabase _master = App.MasterDatabase;
     private readonly CloudSyncService _sync = App.SyncService;
+    private readonly NavigationController _navigationController = new();
+    private readonly ClinicRecordController _recordController;
+    private readonly AdministrationController _administrationController;
+    private readonly BusinessIntelligenceController _biController = new();
     private string _activePage = "dashboard";
+    private string _superAdminOrgTab = "organizations";
+    private string _superAdminSyncTab = "sync";
     private string? _syncTenantId;
     private string? _syncBranchId;
     private SubscriptionFeatures _enabledFeatures;
     private ServerProfile _administrationServer = App.SelectedServer;
     private readonly Dictionary<string, Button> _navigationButtons = [];
 
-    private ClinicData Data => _store.Data;
+    private ClinicData Data => _recordController.Data;
 
     internal void SetModalState(bool isOpen)
     {
@@ -34,12 +41,16 @@ public partial class MainWindow : Window
         UpdateLayout();
     }
 
-    private sealed record NavEntry(string Page, string Label, string Icon, string? Section = null);
-
     public MainWindow(UserSession session)
     {
         _session = session;
-        _enabledFeatures = session.Role == UserRole.SuperAdmin ? SubscriptionFeatures.All : _master.GetTenant(session.TenantId).SubscriptionFeatures;
+        _recordController = new ClinicRecordController(_store);
+        _administrationController = new AdministrationController(() => _master, _store);
+        _enabledFeatures = session.Role == UserRole.SuperAdmin
+            ? SubscriptionFeatures.All
+            : App.ActiveTenant is { } active && string.Equals(active.Id, session.TenantId, StringComparison.OrdinalIgnoreCase)
+                ? active.SubscriptionFeatures
+                : _administrationController.GetTenant(session.TenantId).SubscriptionFeatures;
         InitializeComponent();
         SidebarInitials.Text = session.Initials;
         HeaderInitials.Text = session.Initials;
@@ -53,68 +64,10 @@ public partial class MainWindow : Window
     {
         NavigationStack.Children.Clear();
         _navigationButtons.Clear();
-        IReadOnlyList<NavEntry> entries = _session.Role switch
-        {
-            UserRole.Receptionist =>
-            [
-                new NavEntry("dashboard", "Dashboard", "dashboard", "OVERVIEW"),
-                new NavEntry("clients", "Client profiles", "clients", "CLIENT CARE"),
-                new NavEntry("appointments", "Appointments", "calendar", "CLIENT CARE"),
-                new NavEntry("inquiries", "Inquiries", "message", "COMMUNICATIONS"),
-                new NavEntry("feedback-intake", "Complaints & feedback", "feedback", "COMMUNICATIONS"),
-                new NavEntry("reminders", "Reminders & follow-ups", "reminder", "ENGAGEMENT"),
-                new NavEntry("promotions", "Promotional offers", "promotion", "ENGAGEMENT")
-            ],
-            UserRole.Manager =>
-            [
-                new NavEntry("dashboard", "Dashboard", "dashboard", "OVERVIEW"),
-                new NavEntry("clients", "Client & patient directory", "clients", "OPERATIONS"),
-                new NavEntry("appointments", "Customer appointments", "calendar", "OPERATIONS"),
-                new NavEntry("inquiries", "Inquiry follow-ups", "message", "CLIENT EXPERIENCE"),
-                new NavEntry("feedback", "Feedback & escalations", "feedback", "CLIENT EXPERIENCE"),
-                new NavEntry("satisfaction", "Client satisfaction", "heart", "CLIENT EXPERIENCE"),
-                new NavEntry("reports", "Business intelligence", "reports", "INSIGHTS")
-            ],
-            UserRole.Veterinarian =>
-            [
-                new NavEntry("dashboard", "Clinical dashboard", "dashboard", "OVERVIEW"),
-                new NavEntry("clients", "Patient directory", "clients", "PATIENT CARE"),
-                new NavEntry("appointments", "Assigned visits", "calendar", "CLINICAL CARE"),
-                new NavEntry("consultations", "Consultations & treatment", "medical", "CLINICAL CARE"),
-                new NavEntry("medical-records", "Medical records", "records", "CLINICAL CARE"),
-                new NavEntry("inventory", "Stocks management", "inventory", "RESOURCES")
-            ],
-            UserRole.Admin =>
-            [
-                new NavEntry("dashboard", "Branch dashboard", "dashboard", "OVERVIEW"),
-                new NavEntry("staff", "Staff & roles", "staff", "ACCESS CONTROL"),
-                new NavEntry("branches", "Branches", "organization", "ACCESS CONTROL"),
-                new NavEntry("clients", "Client profiles", "clients", "OPERATIONS"),
-                new NavEntry("appointments", "Appointments", "calendar", "OPERATIONS"),
-                new NavEntry("inventory", "Inventory", "inventory", "OPERATIONS"),
-                new NavEntry("promotions", "Promotions", "promotion", "COMMUNICATIONS"),
-                new NavEntry("inquiries", "Inquiries", "message", "COMMUNICATIONS"),
-                new NavEntry("feedback", "Complaints & feedback", "feedback", "COMMUNICATIONS"),
-                new NavEntry("satisfaction", "Client satisfaction", "heart", "COMMUNICATIONS"),
-                new NavEntry("reports", "Business intelligence", "reports", "GOVERNANCE"),
-                new NavEntry("audit", "Audit logs", "audit", "GOVERNANCE"),
-                new NavEntry("sync", "Sync & backup", "sync", "GOVERNANCE")
-            ],
-            _ =>
-            [
-                new NavEntry("dashboard", "Platform dashboard", "dashboard", "OVERVIEW"),
-                new NavEntry("organizations", "Organizations", "organization", "TENANT CONTROL"),
-                new NavEntry("branches", "Tenant branches", "organization", "TENANT CONTROL"),
-                new NavEntry("subscriptions", "Subscriptions", "reports", "TENANT CONTROL"),
-                new NavEntry("servers", "Server settings", "sync", "TENANT CONTROL"),
-                new NavEntry("branch-admins", "Branch administrators", "staff", "TENANT CONTROL"),
-                new NavEntry("audit", "Master audit logs", "audit", "GOVERNANCE"),
-                new NavEntry("sync", "Sync & backup", "sync", "GOVERNANCE")
-            ]
-        };
+        var entries = _navigationController.GetNavigationEntries(_session.Role, _enabledFeatures);
 
         string? lastSection = null;
-        foreach (var entry in entries.Where(x => PageIncluded(x.Page)))
+        foreach (var entry in entries)
         {
             if (!string.IsNullOrWhiteSpace(entry.Section) && entry.Section != lastSection)
             {
@@ -188,10 +141,23 @@ public partial class MainWindow : Window
 
     private void NavigateCore(string page)
     {
+        if (_session.Role == UserRole.SuperAdmin)
+        {
+            if (page == "branches")
+            {
+                _superAdminOrgTab = "branches";
+                page = "organizations";
+            }
+            else if (page == "servers")
+            {
+                _superAdminSyncTab = "servers";
+                page = "sync";
+            }
+        }
         // Sync services are created for the server selected during authentication.
         // A Super Admin may browse other masters for subscription administration,
         // but must return to that authenticated server before sync or backup work.
-        if (page == "sync" && _session.Role == UserRole.SuperAdmin &&
+        if (page == "sync" && _superAdminSyncTab == "sync" && _session.Role == UserRole.SuperAdmin &&
             !string.Equals(_administrationServer.Instance, App.SelectedServer.Instance, StringComparison.OrdinalIgnoreCase))
         {
             _master = App.MasterDatabase;
@@ -215,39 +181,16 @@ public partial class MainWindow : Window
                 icon.Stroke = active ? Brush("GoldBrush") : new SolidColorBrush(Color.FromRgb(193, 203, 197));
         }
 
-        var metadata = page switch
-        {
-            "dashboard" => ("OVERVIEW", $"{Greeting()}, {_session.Name.Split(' ')[0]}"),
-            "clients" => ("CLIENT CARE", "Client profiles"),
-            "appointments" => ("OPERATIONS", _session.Role == UserRole.Manager ? "Customer appointments" : "Appointments"),
-            "inquiries" => ("CLIENT CARE", "Inquiries"),
-            "feedback-intake" => ("CLIENT CARE", "Complaints & feedback"),
-            "reminders" => ("CLIENT CARE", "Reminders & follow-ups"),
-            "promotions" => _session.Role == UserRole.Admin ? ("COMMUNICATIONS", "Promotions & approvals") : ("ENGAGEMENT", "Promotional offers"),
-            "satisfaction" => ("EXPERIENCE", "Client satisfaction"),
-            "feedback" => ("EXPERIENCE", "Feedback & escalations"),
-            "reports" => ("INSIGHTS", "Reports"),
-            "consultations" => ("CLINICAL CARE", "Consultations & treatment"),
-            "medical-records" => ("CLINICAL CARE", "Medical records"),
-            "inventory" => ("RESOURCES", "Inventory"),
-            "staff" => ("ACCESS CONTROL", "Staff & roles"),
-            "branches" => ("ACCESS CONTROL", "Branches"),
-            "organizations" => ("TENANT CONTROL", "Organizations"),
-            "subscriptions" => ("TENANT CONTROL", "Subscriptions"),
-            "branch-admins" => ("TENANT CONTROL", "Branch administrators"),
-            "servers" => ("TENANT CONTROL", "Server settings"),
-            "audit" => ("GOVERNANCE", "Audit logs"),
-            "sync" => ("GOVERNANCE", "Sync & backup"),
-            _ => ("PAWCARE", "Dashboard")
-        };
+        var metadata = _navigationController.GetPageMetadata(_session.Role, page, Greeting(), _session.Name.Split(' ')[0]);
         var organization = _session.Role == UserRole.SuperAdmin ? "ALL ORGANIZATIONS" : _session.TenantName.ToUpperInvariant();
-        BreadcrumbText.Text = $"{organization} / {metadata.Item1}";
-        PageTitleText.Text = metadata.Item2;
+        BreadcrumbText.Text = $"{organization} / {metadata.Section}";
+        PageTitleText.Text = metadata.Title;
         ContentHost.Content = page switch
         {
             "dashboard" => BuildDashboardPage(),
             "clients" => BuildClientsPage(),
             "appointments" => BuildAppointmentsPage(),
+            "billing" => BuildBillingPage(),
             "inquiries" => BuildInquiriesPage(),
             "feedback-intake" => BuildFeedbackIntakePage(),
             "reminders" => BuildRemindersPage(),
@@ -270,41 +213,20 @@ public partial class MainWindow : Window
         };
     }
 
-    private bool PageIncluded(string page)
-    {
-        if (page == "reports" && !RoleAccessPolicy.CanViewBusinessIntelligence(_session.Role)) return false;
-        var feature = _session.Role == UserRole.SuperAdmin ? SubscriptionFeatures.None : PageFeature(page);
-        return feature == SubscriptionFeatures.None || _enabledFeatures.HasFlag(feature);
-    }
+    private bool PageIncluded(string page) =>
+        _navigationController.IsPageIncluded(_session.Role, _enabledFeatures, page);
 
     private bool RequireSubscribed(string page)
     {
-        if (page == "reports" && !RoleAccessPolicy.CanViewBusinessIntelligence(_session.Role))
+        if (page == "reports" && !_biController.CanAccess(_session.Role))
         {
             MessageBox.Show(this, "Business intelligence is available to Manager and Admin roles.", "Access denied", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
-        if (_session.Role == UserRole.SuperAdmin || _enabledFeatures.HasFlag(PageFeature(page))) return true;
+        if (_session.Role == UserRole.SuperAdmin || _enabledFeatures.HasFlag(_navigationController.GetPageFeature(page))) return true;
         MessageBox.Show(this, "This module is not included in the company's subscription.", "Subscription", MessageBoxButton.OK, MessageBoxImage.Information);
         return false;
     }
-
-    private static SubscriptionFeatures PageFeature(string page) => page switch
-    {
-        "clients" => SubscriptionFeatures.Clients,
-        "appointments" => SubscriptionFeatures.Appointments,
-        "inquiries" or "feedback-intake" or "feedback" => SubscriptionFeatures.Collection,
-        "satisfaction" => SubscriptionFeatures.Satisfaction,
-        "reminders" => SubscriptionFeatures.Reminders,
-        "promotions" => SubscriptionFeatures.Promotions,
-        "consultations" or "medical-records" => SubscriptionFeatures.Clinical,
-        "inventory" => SubscriptionFeatures.Inventory,
-        "reports" => SubscriptionFeatures.Reports,
-        "branches" => SubscriptionFeatures.Branching,
-        "sync" => SubscriptionFeatures.Backup,
-        "incremental-sync" => SubscriptionFeatures.IncrementalSync,
-        _ => SubscriptionFeatures.None
-    };
 
     private static string Greeting()
     {
@@ -334,6 +256,8 @@ public partial class MainWindow : Window
             Navigate(_navigationButtons.ContainsKey("feedback") ? "feedback" : "feedback-intake");
         else if (_navigationButtons.ContainsKey("reminders") && Data.Reminders.FirstOrDefault(x => Contains(x.ClientName, term) || Contains(x.PetName, term) || Contains(x.Type, term) || Contains(x.Message, term)) is { } matchedReminder)
             NavigateReminders("All", matchedReminder.Id);
+        else if (_navigationButtons.ContainsKey("billing") && Data.Billing.Any(x => Contains(x.Id, term) || Contains(x.ClientName, term) || Contains(x.PetName, term) || Contains(x.Service, term) || Contains(x.PromotionCode, term)))
+            Navigate("billing");
         else if (_navigationButtons.ContainsKey("promotions") && Data.Promotions.FirstOrDefault(x => Contains(x.Name, term) || Contains(x.Code, term) || Contains(x.Audience, term)) is { } matchedPromotion)
             NavigatePromotions("All", matchedPromotion.Id);
         else
@@ -348,30 +272,10 @@ public partial class MainWindow : Window
 
     private void PersistAndRefresh(string page, string activityIcon, string activityTitle, string activityDetail)
     {
-        _store.AddActivity(activityIcon, activityTitle, activityDetail);
-        try
-        {
-            _store.Save();
-            Navigate(page);
-        }
-        catch (DataConcurrencyException exception)
-        {
-            _store.Reload();
-            MessageBox.Show(this, exception.Message, "Concurrent update prevented", MessageBoxButton.OK, MessageBoxImage.Warning);
-            Navigate(page);
-        }
-        catch (UnauthorizedAccessException exception)
-        {
-            _store.Reload();
-            MessageBox.Show(this, exception.Message, "Access denied", MessageBoxButton.OK, MessageBoxImage.Warning);
-            Navigate(page);
-        }
-        catch (InvalidOperationException exception)
-        {
-            _store.Reload();
-            MessageBox.Show(this, exception.Message, "Changes not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
-            Navigate(page);
-        }
+        var result = _recordController.PersistWithActivity(activityIcon, activityTitle, activityDetail);
+        if (!result.Succeeded)
+            MessageBox.Show(this, result.ErrorMessage ?? "Changes could not be saved.", result.ErrorTitle ?? "Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+        Navigate(page);
     }
 
     private static bool Contains(string? source, string term) => source?.Contains(term, StringComparison.OrdinalIgnoreCase) == true;
@@ -395,6 +299,7 @@ public partial class MainWindow : Window
             "dashboard" => "M3,3 H10 V10 H3 Z M14,3 H21 V8 H14 Z M14,12 H21 V21 H14 Z M3,14 H10 V21 H3 Z",
             "clients" => "M9,11 A4,4 0 1 1 9,3 A4,4 0 0 1 9,11 M3,21 C3,16 6,14 9,14 C12,14 15,16 15,21 M16,5 C19,5 21,7 21,10 C21,13 19,15 16,15 M17,17 C20,17 22,19 22,21",
             "calendar" => "M4,6 H20 V21 H4 Z M4,10 H20 M8,3 V7 M16,3 V7 M8,14 H11 M14,14 H17 M8,18 H11",
+            "billing" => "M3,6 H21 V18 H3 Z M3,10 H21 M7,14 H11 M15,14 H17",
             "message" => "M4,4 H20 V16 H10 L5,20 V16 H4 Z M8,9 H16 M8,12 H14",
             "feedback" => "M12,3 L22,21 H2 Z M12,9 V14 M12,18 L12,18.1",
             "reminder" => "M6,17 H18 M8,17 V10 C8,5 16,5 16,10 V17 M10,20 C11,21 13,21 14,20",
@@ -584,7 +489,8 @@ public partial class MainWindow : Window
                 secondaryFilter.Height = 38;
                 secondaryFilter.Margin = new Thickness(0, 5, 0, 0);
                 var secondaryGroup = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-                secondaryGroup.Children.Add(Text("PRIORITY", 8, Brush("MutedBrush"), FontWeights.SemiBold));
+                var secondaryLabel = secondaryFilter.Tag as string ?? "PRIORITY";
+                secondaryGroup.Children.Add(Text(secondaryLabel, 8, Brush("MutedBrush"), FontWeights.SemiBold));
                 secondaryGroup.Children.Add(secondaryFilter);
                 controls.Children.Add(secondaryGroup);
             }
